@@ -358,7 +358,16 @@ impl PersonalAgent {
         let proposals_summary: Vec<String> = overview
             .pending_proposals
             .iter()
-            .map(|p| format!("- id={} | {}: {}", p.id, p.kind.as_str(), p.summary_pt))
+            .map(|p| {
+                let extra = serde_json::to_string(&p.payload).unwrap_or_default();
+                format!(
+                    "- id={} | {}: {}\n  payload_json={}",
+                    p.id,
+                    p.kind.as_str(),
+                    p.summary_pt,
+                    extra
+                )
+            })
             .collect();
 
         Ok(format!(
@@ -409,6 +418,7 @@ Propostas pendentes de aprovação:
             id: Uuid::new_v4().to_string(),
             name: name.to_string(),
             arguments: arguments.clone(),
+            thought_signature: None,
         };
         self.dispatch_tool(source, &call).await
     }
@@ -615,7 +625,15 @@ Propostas pendentes de aprovação:
             }
             "approve_proposal" => {
                 let proposal_id = parse_uuid_arg(args, "proposal_id")?;
-                let msg = self.service.approve_proposal(proposal_id, source, None).await?;
+                let override_tt: Option<ParsedTimetable> = args
+                    .get("timetable")
+                    .filter(|v| !v.is_null())
+                    .map(|v| serde_json::from_value(v.clone()))
+                    .transpose()?;
+                let msg = self
+                    .service
+                    .approve_proposal(proposal_id, source, override_tt)
+                    .await?;
                 Ok((json!({ "message": msg }), None))
             }
             "reject_proposal" => {
@@ -842,11 +860,15 @@ pub fn build_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "approve_proposal".into(),
-            description: "Aprova uma proposta pendente (ex: dispensa de aula ou importação de PDF) após confirmação explícita do usuário.".into(),
+            description: "Aprova uma proposta pendente (ex: dispensa de aula ou importação de PDF) após confirmação explícita do usuário. Para propostas pdf_import, pode receber 'timetable' corrigido antes de gravar.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "proposal_id": { "type": "string" }
+                    "proposal_id": { "type": "string" },
+                    "timetable": {
+                        "type": "object",
+                        "description": "Opcional (apenas para pdf_import): grade corrigida completa no mesmo formato de payload_json.timetable antes de confirmar."
+                    }
                 },
                 "required": ["proposal_id"]
             }),

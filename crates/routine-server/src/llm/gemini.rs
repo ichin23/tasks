@@ -46,52 +46,7 @@ impl LlmProvider for GeminiProvider {
             bail!("GEMINI_API_KEY não configurada no ambiente (.env)");
         }
 
-        let mut system_parts = Vec::new();
-        let mut contents = Vec::new();
-
-        for m in messages {
-            match m {
-                LlmMessage::System(s) => system_parts.push(json!({ "text": s })),
-                LlmMessage::User(u) => contents.push(json!({
-                    "role": "user",
-                    "parts": [{ "text": u }]
-                })),
-                LlmMessage::AssistantText(t) => contents.push(json!({
-                    "role": "model",
-                    "parts": [{ "text": t }]
-                })),
-                LlmMessage::AssistantToolCalls(calls) => {
-                    let parts: Vec<Value> = calls
-                        .iter()
-                        .map(|c| {
-                            json!({
-                                "functionCall": {
-                                    "name": c.name,
-                                    "args": c.arguments
-                                }
-                            })
-                        })
-                        .collect();
-                    contents.push(json!({
-                        "role": "model",
-                        "parts": parts
-                    }));
-                }
-                LlmMessage::ToolResult { name, content, .. } => {
-                    let parsed: Value = serde_json::from_str(content)
-                        .unwrap_or_else(|_| json!({ "result": content }));
-                    contents.push(json!({
-                        "role": "user",
-                        "parts": [{
-                            "functionResponse": {
-                                "name": name,
-                                "response": { "output": parsed }
-                            }
-                        }]
-                    }));
-                }
-            }
-        }
+        let (system_parts, contents) = build_gemini_contents(messages);
 
         let declarations: Vec<Value> = tools
             .iter()
@@ -132,33 +87,7 @@ impl LlmProvider for GeminiProvider {
             bail!("Gemini HTTP {}: {}", status, payload);
         }
 
-        let parts = payload["candidates"][0]["content"]["parts"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-
-        let mut tool_calls = Vec::new();
-        let mut text_chunks = Vec::new();
-
-        for part in parts {
-            if let Some(fc) = part.get("functionCall") {
-                let name = fc["name"].as_str().unwrap_or_default().to_string();
-                let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
-                tool_calls.push(ToolCall {
-                    id: Uuid::new_v4().to_string(),
-                    name,
-                    arguments: args,
-                });
-            } else if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
-                text_chunks.push(t.to_string());
-            }
-        }
-
-        if !tool_calls.is_empty() {
-            Ok(LlmTurn::ToolCalls(tool_calls))
-        } else {
-            Ok(LlmTurn::Text(text_chunks.join("\n").trim().to_string()))
-        }
+        Ok(parse_gemini_turn(&payload))
     }
 
     async fn extract_schedule_from_pdf(
@@ -248,6 +177,118 @@ Regras:
     }
 }
 
+fn build_gemini_contents(messages: &[LlmMessage]) -> (Vec<Value>, Vec<Value>) {
+    let mut system_parts = Vec::new();
+    let mut contents: Vec<Value> = Vec::new();
+    let mut pending_tool_responses: Vec<Value> = Vec::new();
+
+    let flush_tool_responses = |pending: &mut Vec<Value>, contents: &mut Vec<Value>| {
+        if !pending.is_empty() {
+            contents.push(json!({
+                "role": "user",
+                "parts": std::mem::take(pending)
+            }));
+        }
+    };
+
+    for m in messages {
+        match m {
+            LlmMessage::System(s) => system_parts.push(json!({ "text": s })),
+            LlmMessage::User(u) => {
+                flush_tool_responses(&mut pending_tool_responses, &mut contents);
+                contents.push(json!({
+                    "role": "user",
+                    "parts": [{ "text": u }]
+                }));
+            }
+            LlmMessage::AssistantText(t) => {
+                flush_tool_responses(&mut pending_tool_responses, &mut contents);
+                contents.push(json!({
+                    "role": "model",
+                    "parts": [{ "text": t }]
+                }));
+            }
+            LlmMessage::AssistantToolCalls(calls) => {
+                flush_tool_responses(&mut pending_tool_responses, &mut contents);
+                let parts: Vec<Value> = calls
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, c)| {
+                        let mut part = json!({
+                            "functionCall": {
+                                "name": c.name,
+                                "args": c.arguments
+                            }
+                        });
+                        if let Some(sig) = &c.thought_signature {
+                            part["thoughtSignature"] = json!(sig);
+                        } else if idx == 0 {
+                            part["thoughtSignature"] = json!("skip_thought_signature_validator");
+                        }
+                        part
+                    })
+                    .collect();
+                contents.push(json!({
+                    "role": "model",
+                    "parts": parts
+                }));
+            }
+            LlmMessage::ToolResult { name, content, .. } => {
+                let parsed: Value = serde_json::from_str(content)
+                    .unwrap_or_else(|_| json!({ "result": content }));
+                pending_tool_responses.push(json!({
+                    "functionResponse": {
+                        "name": name,
+                        "response": { "output": parsed }
+                    }
+                }));
+            }
+        }
+    }
+
+    flush_tool_responses(&mut pending_tool_responses, &mut contents);
+    (system_parts, contents)
+}
+
+fn parse_gemini_turn(payload: &Value) -> LlmTurn {
+    let parts = payload["candidates"][0]["content"]["parts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+
+    let mut tool_calls = Vec::new();
+    let mut text_chunks = Vec::new();
+
+    for part in parts {
+        if let Some(fc) = part.get("functionCall") {
+            let name = fc["name"].as_str().unwrap_or_default().to_string();
+            let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+            let thought_signature = part
+                .get("thoughtSignature")
+                .or_else(|| part.get("thought_signature"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            tool_calls.push(ToolCall {
+                id: Uuid::new_v4().to_string(),
+                name,
+                arguments: args,
+                thought_signature,
+            });
+        } else if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
+            // Skip internal thought text parts (`thought: true`) if returned
+            if !part.get("thought").and_then(|v| v.as_bool()).unwrap_or(false) {
+                text_chunks.push(t.to_string());
+            }
+        }
+    }
+
+    if !tool_calls.is_empty() {
+        LlmTurn::ToolCalls(tool_calls)
+    } else {
+        LlmTurn::Text(text_chunks.join("\n").trim().to_string())
+    }
+}
+
 fn strip_markdown_fences(s: &str) -> &str {
     let trimmed = s.trim();
     if let Some(rest) = trimmed.strip_prefix("```json") {
@@ -256,5 +297,60 @@ fn strip_markdown_fences(s: &str) -> &str {
         rest.trim().strip_suffix("```").unwrap_or(rest).trim()
     } else {
         trimmed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_thought_signature_and_groups_parallel_function_responses() {
+        let raw_resp = json!({
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [
+                        {
+                            "thoughtSignature": "SIG_ABC_123==",
+                            "functionCall": { "name": "approve_proposal", "args": { "proposal_id": "1" } }
+                        },
+                        {
+                            "functionCall": { "name": "reschedule_horizon", "args": { "horizon_days": 7 } }
+                        }
+                    ]
+                }
+            }]
+        });
+
+        let turn = parse_gemini_turn(&raw_resp);
+        let LlmTurn::ToolCalls(calls) = turn else {
+            panic!("expected tool calls");
+        };
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].thought_signature.as_deref(), Some("SIG_ABC_123=="));
+        assert_eq!(calls[1].thought_signature, None);
+
+        let msgs = vec![
+            LlmMessage::User("pode aprovar".into()),
+            LlmMessage::AssistantToolCalls(calls.clone()),
+            LlmMessage::ToolResult {
+                call_id: calls[0].id.clone(),
+                name: calls[0].name.clone(),
+                content: "{\"ok\":true}".into(),
+            },
+            LlmMessage::ToolResult {
+                call_id: calls[1].id.clone(),
+                name: calls[1].name.clone(),
+                content: "{\"ok\":true}".into(),
+            },
+        ];
+
+        let (_sys, contents) = build_gemini_contents(&msgs);
+        assert_eq!(contents.len(), 3);
+        assert_eq!(contents[1]["parts"][0]["thoughtSignature"], "SIG_ABC_123==");
+        assert!(contents[1]["parts"][1].get("thoughtSignature").is_none());
+        // Both functionResponse parts coalesced into a single user turn
+        assert_eq!(contents[2]["parts"].as_array().unwrap().len(), 2);
     }
 }

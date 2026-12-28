@@ -252,11 +252,13 @@ async fn agent_tool_calling_creates_habit_and_project_then_undo_reverts_schedule
                     "min_per_week": 3,
                     "allowed_windows": [{ "start_hhmm": "06:00", "end_hhmm": "22:00" }]
                 }),
+                thought_signature: None,
             },
             ToolCall {
                 id: "c2".into(),
                 name: "reschedule_horizon".into(),
                 arguments: json!({ "horizon_days": 7 }),
+                thought_signature: None,
             },
         ]),
         LlmTurn::Text("Encaixei a Academia 4x/semana na sua rotina! Responda 'desfazer' se quiser reverter.".into()),

@@ -131,6 +131,7 @@ impl LlmProvider for OpenAiCompatProvider {
                         id,
                         name,
                         arguments,
+                        thought_signature: None,
                     }
                 })
                 .collect();
