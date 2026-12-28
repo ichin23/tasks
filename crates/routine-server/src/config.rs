@@ -1,0 +1,70 @@
+use std::env;
+
+#[derive(Debug, Clone)]
+pub struct AppConfig {
+    pub bind_addr: String,
+    pub database_url: String,
+    pub api_auth_token: String,
+    pub local_tz_offset_minutes: i32,
+    pub llm_provider: String,
+    pub gemini_api_key: String,
+    pub gemini_model: String,
+    pub openai_compat_base_url: String,
+    pub openai_compat_api_key: String,
+    pub openai_compat_model: String,
+    pub waha_base_url: String,
+    pub waha_session: String,
+    pub waha_api_key: String,
+    pub waha_webhook_secret: String,
+    pub whatsapp_allowed_chat_ids: Vec<String>,
+    pub whatsapp_primary_chat_id: String,
+    pub reminder_lead_minutes: i64,
+    pub morning_briefing_time: String,
+    pub evening_checkin_time: String,
+}
+
+impl AppConfig {
+    pub fn from_env() -> Self {
+        let allowed_raw = env::var("WHATSAPP_ALLOWED_CHAT_IDS").unwrap_or_default();
+        let whatsapp_allowed_chat_ids = allowed_raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        Self {
+            bind_addr: env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),
+            database_url: env::var("DATABASE_URL")
+                .unwrap_or_else(|_| "sqlite://routine.db?mode=rwc".into()),
+            api_auth_token: env::var("API_AUTH_TOKEN")
+                .unwrap_or_else(|_| "dev-insecure-token".into()),
+            local_tz_offset_minutes: env::var("LOCAL_TZ_OFFSET_MINUTES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(-180),
+            llm_provider: env::var("LLM_PROVIDER").unwrap_or_else(|_| "gemini".into()),
+            gemini_api_key: env::var("GEMINI_API_KEY").unwrap_or_default(),
+            gemini_model: env::var("GEMINI_MODEL").unwrap_or_else(|_| "gemini-2.5-flash".into()),
+            openai_compat_base_url: env::var("OPENAI_COMPAT_BASE_URL")
+                .unwrap_or_else(|_| "https://api.openai.com/v1".into()),
+            openai_compat_api_key: env::var("OPENAI_COMPAT_API_KEY").unwrap_or_default(),
+            openai_compat_model: env::var("OPENAI_COMPAT_MODEL")
+                .unwrap_or_else(|_| "gpt-4o-mini".into()),
+            waha_base_url: env::var("WAHA_BASE_URL")
+                .unwrap_or_else(|_| "http://localhost:3000".into()),
+            waha_session: env::var("WAHA_SESSION").unwrap_or_else(|_| "default".into()),
+            waha_api_key: env::var("WAHA_API_KEY").unwrap_or_default(),
+            waha_webhook_secret: env::var("WAHA_WEBHOOK_SECRET").unwrap_or_default(),
+            whatsapp_allowed_chat_ids,
+            whatsapp_primary_chat_id: env::var("WHATSAPP_PRIMARY_CHAT_ID").unwrap_or_default(),
+            reminder_lead_minutes: env::var("REMINDER_LEAD_MINUTES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(15),
+            morning_briefing_time: env::var("MORNING_BRIEFING_TIME")
+                .unwrap_or_else(|_| "07:30".into()),
+            evening_checkin_time: env::var("EVENING_CHECKIN_TIME")
+                .unwrap_or_else(|_| "21:30".into()),
+        }
+    }
+}

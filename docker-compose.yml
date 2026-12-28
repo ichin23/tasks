@@ -1,0 +1,41 @@
+services:
+  routine-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: routine-server
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      # Bind only on localhost / Tailscale IP in production if preferred
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+    depends_on:
+      - waha
+    networks:
+      - routine-net
+
+  waha:
+    image: devlikeapro/waha:latest
+    container_name: routine-waha
+    restart: unless-stopped
+    ports:
+      # Local dashboard for scanning QR code on initial setup
+      - "127.0.0.1:3000:3000"
+    environment:
+      - WHATSAPP_DEFAULT_ENGINE=NOWEB
+      - WAHA_NOWEB_WA_VERSION=auto-web
+      - WAHA_API_KEY=${WAHA_API_KEY:-change-me-waha-secret}
+      - WHATSAPP_HOOK_URL=http://routine-server:8080/webhooks/waha
+      - WHATSAPP_HOOK_EVENTS=message,session.status
+      - WHATSAPP_HOOK_CUSTOM_HEADERS=X-Webhook-Secret:${WAHA_WEBHOOK_SECRET:-change-me-webhook-secret}
+    volumes:
+      - ./waha-sessions:/app/.sessions
+    networks:
+      - routine-net
+
+networks:
+  routine-net:
+    driver: bridge

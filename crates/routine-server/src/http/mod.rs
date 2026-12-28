@@ -1,0 +1,554 @@
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Multipart, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use futures_util::Stream;
+use routine_core::api::{
+    ChatRequest, CreateProjectRequest, CreateTaskRequest, UpsertFixedRoutineRequest,
+    UpsertHabitRequest,
+};
+use routine_core::{
+    BlockStatus, FixedRoutine, ParsedTimetable, Priority, Project, ProjectStatus, RecurringHabit,
+    Task, TaskStatus, parse_hhmm,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio_stream::StreamExt;
+use tokio_stream::wrappers::BroadcastStream;
+use tower_http::cors::CorsLayer;
+use tower_http::trace::TraceLayer;
+use tracing::{error, info, warn};
+use uuid::Uuid;
+
+use crate::agent::PersonalAgent;
+use crate::llm::LlmProvider;
+use crate::messaging::MessagingChannel;
+use crate::messaging::waha::WahaWebhookEvent;
+use crate::service::RoutineService;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub service: RoutineService,
+    pub agent: PersonalAgent,
+    pub llm: Arc<dyn LlmProvider>,
+    pub messenger: Arc<dyn MessagingChannel>,
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let api_routes = Router::new()
+        .route("/overview", get(get_overview))
+        .route("/chat", post(post_chat))
+        .route("/reschedule", post(post_reschedule))
+        .route("/undo", post(post_undo))
+        .route("/projects", post(post_project))
+        .route("/projects/{id}/priority", patch(patch_project_priority))
+        .route("/tasks", post(post_task))
+        .route("/tasks/{id}/progress", post(post_task_progress))
+        .route("/habits", post(post_habit))
+        .route("/routines", post(post_fixed_routine))
+        .route("/blocks/{id}/lock", patch(patch_block_lock))
+        .route("/blocks/{id}/status", patch(patch_block_status))
+        .route("/schedule/import-pdf", post(post_import_pdf))
+        .route("/proposals/{id}/approve", post(post_approve_proposal))
+        .route("/proposals/{id}/reject", post(post_reject_proposal))
+        .route("/events", get(get_sse_events))
+        .route_layer(middleware::from_fn_with_state(state.clone(), bearer_auth));
+
+    Router::new()
+        .route("/health", get(health))
+        .route("/webhooks/waha", post(post_waha_webhook))
+        .nest("/api/v1", api_routes)
+        .layer(CorsLayer::permissive())
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+#[derive(Deserialize)]
+struct AuthQuery {
+    token: Option<String>,
+}
+
+async fn bearer_auth(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let expected = state.service.config.api_auth_token.as_str();
+    let header_token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "));
+
+    let supplied = header_token.or(query.token.as_deref());
+    if supplied == Some(expected) {
+        Ok(next.run(request).await)
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
+}
+
+async fn health(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "status": "ok",
+        "llm_provider": state.llm.provider_name(),
+        "timestamp": Utc::now()
+    }))
+}
+
+async fn get_overview(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let overview = state.service.overview().await?;
+    Ok(Json(serde_json::to_value(overview)?))
+}
+
+async fn post_chat(
+    State(state): State<AppState>,
+    Json(req): Json<ChatRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let resp = state.agent.handle_message(&req.source, &req.message).await?;
+    Ok(Json(serde_json::to_value(resp)?))
+}
+
+#[derive(Deserialize)]
+struct RescheduleBody {
+    #[serde(default = "default_horizon")]
+    horizon_days: u32,
+}
+
+fn default_horizon() -> u32 {
+    14
+}
+
+async fn post_reschedule(
+    State(state): State<AppState>,
+    body: Option<Json<RescheduleBody>>,
+) -> Result<Json<Value>, ApiError> {
+    let horizon = body.map(|b| b.horizon_days).unwrap_or(14);
+    let (cs, proposal, out) = state.service.reschedule("manual", horizon).await?;
+    Ok(Json(json!({
+        "changeset_id": cs.id,
+        "summary_pt": out.summary_pt,
+        "task_deficits": out.task_deficits,
+        "habit_deficits": out.habit_deficits,
+        "pending_proposal": proposal
+    })))
+}
+
+#[derive(Deserialize)]
+struct UndoBody {
+    changeset_id: Option<Uuid>,
+}
+
+async fn post_undo(
+    State(state): State<AppState>,
+    body: Option<Json<UndoBody>>,
+) -> Result<Json<Value>, ApiError> {
+    let specific = body.and_then(|b| b.changeset_id);
+    let reverted = state.service.undo_last(specific).await?;
+    Ok(Json(json!({
+        "reverted": reverted.is_some(),
+        "changeset": reverted
+    })))
+}
+
+async fn post_project(
+    State(state): State<AppState>,
+    Json(req): Json<CreateProjectRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: req.name,
+        description: req.description,
+        priority: req.priority,
+        color_token: req.color_token,
+        deadline_at: req.deadline_at,
+        status: ProjectStatus::Active,
+        created_at: Utc::now(),
+    };
+    state.service.db.insert_project(&project).await?;
+    Ok(Json(serde_json::to_value(project)?))
+}
+
+#[derive(Deserialize)]
+struct PriorityBody {
+    priority: Priority,
+}
+
+async fn patch_project_priority(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<PriorityBody>,
+) -> Result<Json<Value>, ApiError> {
+    let updated = state
+        .service
+        .db
+        .update_project_priority(id, req.priority)
+        .await?;
+    Ok(Json(json!({ "updated": updated })))
+}
+
+async fn post_task(
+    State(state): State<AppState>,
+    Json(req): Json<CreateTaskRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let task = Task {
+        id: Uuid::new_v4(),
+        project_id: req.project_id,
+        parent_task_id: req.parent_task_id,
+        title: req.title,
+        notes: req.notes,
+        estimated_minutes: req.estimated_minutes,
+        actual_minutes: 0,
+        remaining_minutes: req.estimated_minutes,
+        deadline_at: req.deadline_at,
+        priority_override: req.priority_override,
+        min_chunk_minutes: req.min_chunk_minutes,
+        max_chunk_minutes: req.max_chunk_minutes,
+        status: TaskStatus::Todo,
+        depends_on: req.depends_on,
+        created_at: Utc::now(),
+    };
+    state.service.db.insert_task(&task).await?;
+    Ok(Json(serde_json::to_value(task)?))
+}
+
+#[derive(Deserialize)]
+struct ProgressBody {
+    #[serde(default)]
+    add_actual_minutes: u32,
+    new_remaining_minutes: Option<u32>,
+    delay_extra_minutes: Option<u32>,
+    #[serde(default)]
+    mark_done: bool,
+    #[serde(default = "default_true")]
+    auto_reschedule: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn post_task_progress(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<ProgressBody>,
+) -> Result<Json<Value>, ApiError> {
+    let updated = state
+        .service
+        .db
+        .update_task_progress(
+            id,
+            req.add_actual_minutes,
+            req.new_remaining_minutes,
+            req.delay_extra_minutes,
+            req.mark_done,
+        )
+        .await?;
+
+    let mut proposal = None;
+    if req.auto_reschedule {
+        let (_, prop, _) = state.service.reschedule("manual", 14).await?;
+        proposal = prop;
+    }
+
+    Ok(Json(json!({
+        "task": updated,
+        "pending_proposal": proposal
+    })))
+}
+
+async fn post_habit(
+    State(state): State<AppState>,
+    Json(req): Json<UpsertHabitRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let habit = RecurringHabit {
+        id: req.id.unwrap_or_else(Uuid::new_v4),
+        name: req.name,
+        priority: req.priority,
+        duration_minutes: req.duration_minutes,
+        target_per_week: req.target_per_week,
+        min_per_week: req.min_per_week,
+        max_per_day: req.max_per_day,
+        allowed_windows: req.allowed_windows,
+        preferred_windows: req.preferred_windows,
+        color_token: req.color_token,
+        active: true,
+        created_at: Utc::now(),
+    };
+    state.service.db.upsert_habit(&habit).await?;
+    Ok(Json(serde_json::to_value(habit)?))
+}
+
+async fn post_fixed_routine(
+    State(state): State<AppState>,
+    Json(req): Json<UpsertFixedRoutineRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let start_minute =
+        parse_hhmm(&req.start_hhmm).ok_or_else(|| ApiError::BadRequest("start_hhmm inválido".into()))?;
+    let end_minute =
+        parse_hhmm(&req.end_hhmm).ok_or_else(|| ApiError::BadRequest("end_hhmm inválido".into()))?;
+    let routine = FixedRoutine {
+        id: req.id.unwrap_or_else(Uuid::new_v4),
+        name: req.name,
+        kind: req.kind,
+        weekdays: req.weekdays,
+        start_minute,
+        end_minute,
+        active: true,
+    };
+    state.service.db.upsert_fixed_routine(&routine).await?;
+    Ok(Json(serde_json::to_value(routine)?))
+}
+
+#[derive(Deserialize)]
+struct LockBody {
+    is_locked: bool,
+}
+
+async fn patch_block_lock(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<LockBody>,
+) -> Result<Json<Value>, ApiError> {
+    let updated = state.service.db.set_block_locked(id, req.is_locked).await?;
+    Ok(Json(json!({ "updated": updated })))
+}
+
+#[derive(Deserialize)]
+struct StatusBody {
+    status: BlockStatus,
+}
+
+async fn patch_block_status(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<StatusBody>,
+) -> Result<Json<Value>, ApiError> {
+    let updated = state.service.db.set_block_status(id, req.status).await?;
+    Ok(Json(json!({ "updated": updated })))
+}
+
+async fn post_import_pdf(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<Value>, ApiError> {
+    let mut pdf_bytes: Option<Vec<u8>> = None;
+    let mut hint: Option<String> = None;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+    {
+        let name = field.name().unwrap_or_default().to_string();
+        if name == "hint" {
+            hint = Some(
+                field
+                    .text()
+                    .await
+                    .map_err(|e| ApiError::BadRequest(e.to_string()))?,
+            );
+        } else if name == "file" || name == "pdf" {
+            pdf_bytes = Some(
+                field
+                    .bytes()
+                    .await
+                    .map_err(|e| ApiError::BadRequest(e.to_string()))?
+                    .to_vec(),
+            );
+        }
+    }
+
+    let bytes =
+        pdf_bytes.ok_or_else(|| ApiError::BadRequest("campo multipart 'file' ausente".into()))?;
+    let timetable = state
+        .llm
+        .extract_schedule_from_pdf(&bytes, hint.as_deref())
+        .await?;
+    let proposal = state.service.create_pdf_import_proposal(timetable).await?;
+    Ok(Json(serde_json::to_value(proposal)?))
+}
+
+#[derive(Deserialize)]
+struct ApproveBody {
+    timetable: Option<ParsedTimetable>,
+}
+
+async fn post_approve_proposal(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    body: Option<Json<ApproveBody>>,
+) -> Result<Json<Value>, ApiError> {
+    let override_tt = body.and_then(|b| b.0.timetable);
+    let msg = state
+        .service
+        .approve_proposal(id, "api", override_tt)
+        .await?;
+    Ok(Json(json!({ "approved": true, "message": msg })))
+}
+
+async fn post_reject_proposal(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let msg = state.service.reject_proposal(id).await?;
+    Ok(Json(json!({ "rejected": true, "message": msg })))
+}
+
+async fn get_sse_events(
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.service.events_tx.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
+        Ok(ev) => serde_json::to_string(&ev)
+            .ok()
+            .map(|data| Ok(Event::default().data(data))),
+        Err(_) => None,
+    });
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(20))
+            .text("keep-alive"),
+    )
+}
+
+async fn post_waha_webhook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(event): Json<WahaWebhookEvent>,
+) -> Result<Json<Value>, StatusCode> {
+    // 1. Validate shared webhook secret if configured
+    let expected_secret = state.service.config.waha_webhook_secret.as_str();
+    if !expected_secret.is_empty() {
+        let supplied = headers
+            .get("x-webhook-secret")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        if supplied != expected_secret {
+            warn!("rejected WAHA webhook with invalid secret");
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    if event.event != "message" || event.payload.from_me {
+        return Ok(Json(json!({ "ignored": true })));
+    }
+
+    let sender = event.payload.from.trim().to_string();
+    let allowed = &state.service.config.whatsapp_allowed_chat_ids;
+    if !allowed.is_empty() && !allowed.iter().any(|id| id == &sender) {
+        warn!("ignored WhatsApp message from unauthorized chatId: {sender}");
+        return Ok(Json(json!({ "ignored": true, "reason": "unauthorized_sender" })));
+    }
+
+    info!("processing WhatsApp message from {sender}");
+
+    // 2. Check if incoming message has a PDF timetable attached
+    if event.payload.has_media
+        && let Some(media) = &event.payload.media
+        && media.mimetype.as_deref() == Some("application/pdf")
+        && let Some(url) = &media.url
+    {
+        match state.messenger.download_media(url).await {
+            Ok(bytes) => {
+                let hint = if event.payload.body.trim().is_empty() {
+                    None
+                } else {
+                    Some(event.payload.body.as_str())
+                };
+                match state.llm.extract_schedule_from_pdf(&bytes, hint).await {
+                    Ok(timetable) => match state.service.create_pdf_import_proposal(timetable).await {
+                        Ok(prop) => {
+                            let _ = state.messenger.send_text(&sender, &prop.summary_pt).await;
+                            return Ok(Json(json!({ "handled": "pdf_proposal", "proposal_id": prop.id })));
+                        }
+                        Err(e) => error!("failed creating PDF proposal: {e:?}"),
+                    },
+                    Err(e) => {
+                        let _ = state
+                            .messenger
+                            .send_text(
+                                &sender,
+                                &format!("Não consegui ler esse PDF agora: {e}. Tente novamente ou envie pelo app desktop."),
+                            )
+                            .await;
+                        return Ok(Json(json!({ "handled": "pdf_error" })));
+                    }
+                }
+            }
+            Err(e) => {
+                error!("failed downloading PDF from WAHA: {e:?}");
+                let _ = state
+                    .messenger
+                    .send_text(&sender, "Recebi seu PDF mas houve falha ao baixar o anexo do WAHA.")
+                    .await;
+                return Ok(Json(json!({ "handled": "media_download_error" })));
+            }
+        }
+    }
+
+    // 3. Regular text message -> PersonalAgent
+    let text = event.payload.body.trim();
+    if text.is_empty() {
+        return Ok(Json(json!({ "ignored": true })));
+    }
+
+    match state.agent.handle_message("agent_whatsapp", text).await {
+        Ok(resp) => {
+            if let Err(e) = state.messenger.send_text(&sender, &resp.reply).await {
+                error!("failed sending WhatsApp reply: {e:?}");
+            }
+            Ok(Json(json!({ "handled": true, "reply": resp.reply })))
+        }
+        Err(e) => {
+            error!("agent error on WhatsApp message: {e:?}");
+            let _ = state
+                .messenger
+                .send_text(
+                    &sender,
+                    &format!("Tive um problema ao processar seu pedido: {e}"),
+                )
+                .await;
+            Ok(Json(json!({ "handled": false, "error": e.to_string() })))
+        }
+    }
+}
+
+enum ApiError {
+    BadRequest(String),
+    Internal(anyhow::Error),
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(value: anyhow::Error) -> Self {
+        Self::Internal(value)
+    }
+}
+
+impl From<serde_json::Error> for ApiError {
+    fn from(value: serde_json::Error) -> Self {
+        Self::Internal(value.into())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        match self {
+            ApiError::BadRequest(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+            ApiError::Internal(err) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": err.to_string() })),
+            )
+                .into_response(),
+        }
+    }
+}

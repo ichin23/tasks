@@ -1,0 +1,14 @@
+/target
+**/*.rs.bk
+.env
+data/
+waha-sessions/
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+.idea/
+.gradle/
+mobile-kmp/local.properties
+mobile-kmp/.gradle/
+mobile-kmp/**/build/
