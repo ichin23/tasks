@@ -1,7 +1,15 @@
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::json;
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
+}
 
 use super::MessagingChannel;
 
@@ -68,22 +76,26 @@ impl MessagingChannel for WahaClient {
 
 #[derive(Debug, Deserialize)]
 pub struct WahaWebhookEvent {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub event: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub session: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub payload: WahaMessagePayload,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WahaMessagePayload {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub from: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub from_me: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub body: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub has_media: bool,
+    #[serde(default)]
     pub media: Option<WahaMedia>,
 }
 

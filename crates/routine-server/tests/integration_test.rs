@@ -479,7 +479,7 @@ async fn whatsapp_pdf_attachment_creates_proposal_and_imports_courses_on_approva
     }));
     let (app, svc, messenger) = setup_test_app(llm).await;
 
-    // 1. Send PDF via WhatsApp webhook
+    // 1. Send PDF via WhatsApp webhook with explicit `body: null` (common for captionless media in WAHA NOWEB)
     let resp = app
         .clone()
         .oneshot(
@@ -491,10 +491,11 @@ async fn whatsapp_pdf_attachment_creates_proposal_and_imports_courses_on_approva
                 .body(Body::from(
                     json!({
                         "event": "message",
+                        "session": "wpp",
                         "payload": {
                             "from": "5511999999999@c.us",
                             "fromMe": false,
-                            "body": "minha grade desse semestre",
+                            "body": null,
                             "hasMedia": true,
                             "media": {
                                 "url": "http://waha:3000/api/files/grade.pdf",
