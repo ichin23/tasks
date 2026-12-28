@@ -27,6 +27,15 @@ pub struct ChatResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessageDto {
+    pub id: Uuid,
+    pub source: String,
+    pub role: String,
+    pub content: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScheduleOverview {
     pub generated_at: DateTime<Utc>,
     pub blocks: Vec<TimeBlock>,

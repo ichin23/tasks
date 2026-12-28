@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, Utc};
 use routine_core::absence::compute_budget;
-use routine_core::api::CourseWithBudget;
+use routine_core::api::{ChatMessageDto, CourseWithBudget};
 use routine_core::{
     BlockKind, BlockStatus, ChangeSet, Course, CourseSession, FixedRoutine, FixedRoutineKind,
     ParsedTimetable, PendingProposal, Priority, Project, ProjectStatus, ProposalKind,
@@ -796,6 +796,27 @@ impl Database {
             .collect();
         hist.reverse();
         Ok(hist)
+    }
+
+    pub async fn list_chat_messages(&self, limit: i64) -> Result<Vec<ChatMessageDto>> {
+        let rows = sqlx::query(
+            "SELECT id, source, role, content, created_at FROM chat_messages ORDER BY created_at DESC LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            out.push(ChatMessageDto {
+                id: parse_uuid(&r.get::<String, _>("id"))?,
+                source: r.get("source"),
+                role: r.get("role"),
+                content: r.get("content"),
+                created_at: parse_dt(&r.get::<String, _>("created_at"))?,
+            });
+        }
+        out.reverse();
+        Ok(out)
     }
 
     pub async fn mark_notification_sent(&self, dedupe_key: &str) -> Result<bool> {

@@ -46,6 +46,7 @@ pub fn build_router(state: AppState) -> Router {
     let api_routes = Router::new()
         .route("/overview", get(get_overview))
         .route("/chat", post(post_chat))
+        .route("/chat/history", get(get_chat_history))
         .route("/reschedule", post(post_reschedule))
         .route("/undo", post(post_undo))
         .route("/projects", post(post_project))
@@ -117,6 +118,25 @@ async fn post_chat(
 ) -> Result<Json<Value>, ApiError> {
     let resp = state.agent.handle_message(&req.source, &req.message).await?;
     Ok(Json(serde_json::to_value(resp)?))
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    #[serde(default = "default_history_limit")]
+    limit: i64,
+}
+
+fn default_history_limit() -> i64 {
+    50
+}
+
+async fn get_chat_history(
+    State(state): State<AppState>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let limit = query.limit.clamp(1, 200);
+    let messages = state.service.db.list_chat_messages(limit).await?;
+    Ok(Json(serde_json::to_value(messages)?))
 }
 
 #[derive(Deserialize)]
