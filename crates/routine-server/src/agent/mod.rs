@@ -4,8 +4,8 @@ use anyhow::Result;
 use chrono::{DateTime, Datelike, Duration, FixedOffset, Utc};
 use routine_core::api::ChatResponse;
 use routine_core::{
-    BlockKind, FixedRoutine, FixedRoutineKind, ParsedTimetable, Priority, Project, ProjectStatus,
-    RecurringHabit, Task, TaskStatus, TimeWindow, format_hhmm, parse_hhmm,
+    BlockKind, CourseSession, FixedRoutine, FixedRoutineKind, ParsedTimetable, Priority, Project,
+    ProjectStatus, RecurringHabit, Task, TaskStatus, TimeWindow, format_hhmm, parse_hhmm,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -707,6 +707,64 @@ Propostas pendentes de aprovação:
                     Some(cs.id),
                 ))
             }
+            "update_course_sessions" => {
+                let course_id = parse_uuid_arg(args, "course_id")?;
+                let raw_sessions = args["sessions"]
+                    .as_array()
+                    .ok_or_else(|| anyhow::anyhow!("campo 'sessions' deve ser um array"))?;
+                let mut sessions = Vec::with_capacity(raw_sessions.len());
+                for item in raw_sessions {
+                    let wd = parse_weekday_value(&item["weekday"])
+                        .ok_or_else(|| anyhow::anyhow!("weekday inválido em sessions"))?;
+                    let start_minute = item["start_hhmm"]
+                        .as_str()
+                        .and_then(parse_hhmm)
+                        .ok_or_else(|| anyhow::anyhow!("start_hhmm inválido"))?;
+                    let end_minute = item["end_hhmm"]
+                        .as_str()
+                        .and_then(parse_hhmm)
+                        .ok_or_else(|| anyhow::anyhow!("end_hhmm inválido"))?;
+                    let absence_weight = item["absence_weight"].as_u64().unwrap_or(2).max(1) as u32;
+                    sessions.push(CourseSession {
+                        id: Uuid::new_v4(),
+                        course_id,
+                        weekday: wd,
+                        start_minute,
+                        end_minute,
+                        absence_weight,
+                        semester_start: None,
+                        semester_end: None,
+                    });
+                }
+                self.service
+                    .db
+                    .replace_course_sessions(course_id, &sessions)
+                    .await?;
+                let (cs, proposal, out) = self.service.reschedule(source, 14).await?;
+                Ok((
+                    json!({
+                        "course_id": course_id,
+                        "sessions_count": sessions.len(),
+                        "changeset_id": cs.id,
+                        "summary_pt": out.summary_pt,
+                        "pending_proposal": proposal
+                    }),
+                    Some(cs.id),
+                ))
+            }
+            "delete_course" => {
+                let course_id = parse_uuid_arg(args, "course_id")?;
+                let deleted = self.service.db.delete_course(course_id).await?;
+                let (cs, _, out) = self.service.reschedule(source, 14).await?;
+                Ok((
+                    json!({
+                        "deleted": deleted,
+                        "changeset_id": cs.id,
+                        "summary_pt": out.summary_pt
+                    }),
+                    Some(cs.id),
+                ))
+            }
             "lock_class_block" => {
                 let block_id = parse_uuid_arg(args, "block_id")?;
                 let is_locked = args["is_locked"].as_bool().unwrap_or(true);
@@ -985,13 +1043,53 @@ pub fn build_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "delete_fixed_routine".into(),
-            description: "Remove uma rotina fixa pelo routine_id (chame reschedule_horizon depois para limpar os blocos futuros).".into(),
+            description: "Remove uma rotina fixa pelo routine_id e recalcula automaticamente a agenda.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "routine_id": { "type": "string" }
                 },
                 "required": ["routine_id"]
+            }),
+        },
+        ToolSpec {
+            name: "update_course_sessions".into(),
+            description: "Substitui os dias e horários semanais de uma disciplina já cadastrada e recalcula automaticamente a agenda. CONVENÇÃO weekday: 0=Segunda, 1=Terça, 2=Quarta, 3=Quinta, 4=Sexta, 5=Sábado, 6=Domingo.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "course_id": { "type": "string" },
+                    "sessions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "weekday": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 6,
+                                    "description": "0=Segunda, 1=Terça, 2=Quarta, 3=Quinta, 4=Sexta, 5=Sábado, 6=Domingo"
+                                },
+                                "start_hhmm": { "type": "string" },
+                                "end_hhmm": { "type": "string" },
+                                "absence_weight": { "type": "integer" }
+                            },
+                            "required": ["weekday", "start_hhmm", "end_hhmm"]
+                        }
+                    }
+                },
+                "required": ["course_id", "sessions"]
+            }),
+        },
+        ToolSpec {
+            name: "delete_course".into(),
+            description: "Remove uma disciplina e suas sessões pelo course_id e recalcula a agenda.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "course_id": { "type": "string" }
+                },
+                "required": ["course_id"]
             }),
         },
         ToolSpec {

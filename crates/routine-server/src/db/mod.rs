@@ -480,6 +480,51 @@ impl Database {
         Ok(())
     }
 
+    pub async fn replace_course_sessions(
+        &self,
+        course_id: Uuid,
+        sessions: &[CourseSession],
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM course_sessions WHERE course_id = ?")
+            .bind(course_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        for s in sessions {
+            sqlx::query(
+                r#"INSERT INTO course_sessions
+                   (id, course_id, weekday, start_minute, end_minute, absence_weight, semester_start, semester_end)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)"#,
+            )
+            .bind(s.id.to_string())
+            .bind(course_id.to_string())
+            .bind(s.weekday as i64)
+            .bind(s.start_minute as i64)
+            .bind(s.end_minute as i64)
+            .bind(s.absence_weight as i64)
+            .bind(s.semester_start.map(|d| d.format("%Y-%m-%d").to_string()))
+            .bind(s.semester_end.map(|d| d.format("%Y-%m-%d").to_string()))
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn delete_course(&self, course_id: Uuid) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM course_sessions WHERE course_id = ?")
+            .bind(course_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        let res = sqlx::query("DELETE FROM courses WHERE id = ?")
+            .bind(course_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     // ---------------- Fixed Routines ----------------
 
     pub async fn upsert_fixed_routine(&self, r: &FixedRoutine) -> Result<()> {
