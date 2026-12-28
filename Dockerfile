@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM rust:1.88-bookworm AS builder
+FROM rust:1-bookworm AS builder
 WORKDIR /app
 
 COPY Cargo.toml Cargo.lock* ./
@@ -10,6 +10,7 @@ COPY crates/routine-server/Cargo.toml crates/routine-server/Cargo.toml
 # Pre-build dependencies for caching
 RUN mkdir -p crates/routine-core/src crates/routine-server/src && \
     echo "pub fn _stub() {}" > crates/routine-core/src/lib.rs && \
+    echo "pub fn _stub() {}" > crates/routine-server/src/lib.rs && \
     echo "fn main() {}" > crates/routine-server/src/main.rs && \
     cargo build --release -p routine-server && \
     rm -rf crates/routine-core/src crates/routine-server/src
@@ -17,7 +18,8 @@ RUN mkdir -p crates/routine-core/src crates/routine-server/src && \
 COPY crates/routine-core crates/routine-core
 COPY crates/routine-server crates/routine-server
 
-RUN cargo build --release -p routine-server
+RUN touch crates/routine-core/src/lib.rs crates/routine-server/src/lib.rs crates/routine-server/src/main.rs && \
+    cargo build --release -p routine-server
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates sqlite3 && rm -rf /var/lib/apt/lists/*
