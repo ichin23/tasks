@@ -28,6 +28,8 @@ services:
       - WHATSAPP_DEFAULT_ENGINE=NOWEB
       - WAHA_NOWEB_WA_VERSION=auto-web
       - WAHA_API_KEY=${WAHA_API_KEY:-change-me-waha-secret}
+      - WAHA_DASHBOARD_USERNAME=${WAHA_DASHBOARD_USERNAME:-admin}
+      - WAHA_DASHBOARD_PASSWORD=${WAHA_DASHBOARD_PASSWORD:-change-me-waha-dashboard-password}
       - WHATSAPP_HOOK_URL=http://routine-server:8080/webhooks/waha
       - WHATSAPP_HOOK_EVENTS=message,session.status
       - WHATSAPP_HOOK_CUSTOM_HEADERS=X-Webhook-Secret:${WAHA_WEBHOOK_SECRET:-change-me-webhook-secret}
