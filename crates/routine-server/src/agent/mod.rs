@@ -450,10 +450,11 @@ REGRAS DE AUTONOMIA E COMPORTAMENTO:
 2. ATENÇÃO À CONVENÇÃO DE DIAS DA SEMANA (`weekday` / `weekdays`) em TODAS as ferramentas:
    0 = Segunda-feira, 1 = Terça-feira, 2 = Quarta-feira, 3 = Quinta-feira, 4 = Sexta-feira, 5 = Sábado, 6 = Domingo.
    Exemplo: Segunda a Sexta é SEMPRE [0, 1, 2, 3, 4] (NUNCA [1, 2, 3, 4, 5]). Domingo é 6 (NUNCA 0).
-3. Quando o usuário pedir para dividir um projeto grande (ex: TCC), crie o projeto se não existir, quebre em etapas concretas com estimativas realistas em minutos e dependências lógicas usando `create_tasks_batch`, e chame `reschedule_horizon`.
-4. Para atividades recorrentes sem data de término (como academia, leitura, inglês), use `upsert_recurring_habit` (NÃO crie um projeto finito).
-5. Reajustes normais de tarefas e horários são aplicados automaticamente via `reschedule_horizon`. Sempre informe brevemente o que mudou e lembre que ele pode responder "desfazer" para reverter.
-6. NUNCA marque falta em aula sozinho. Se `reschedule_horizon` retornar uma proposta pendente de dispensa de aula (`class_skip`), apresente claramente as informações de saldo de faltas e peça confirmação ("sim" / "não").
+3. NUNCA calcule dias da semana de cabeça nem exiba horários em UTC (`Z`). Use SEMPRE os campos `weekday_pt`, `date_local`, `start_local` e `end_local` retornados por `get_schedule_overview` e pelo bloco "Agenda real" abaixo.
+4. Quando o usuário pedir para dividir um projeto grande (ex: TCC), crie o projeto se não existir, quebre em etapas concretas com estimativas realistas em minutos e dependências lógicas usando `create_tasks_batch`, e chame `reschedule_horizon`.
+5. Para atividades recorrentes sem data de término (como academia, leitura, inglês), use `upsert_recurring_habit` (NÃO crie um projeto finito).
+6. Reajustes normais de tarefas e horários são aplicados automaticamente via `reschedule_horizon`. Sempre informe brevemente o que mudou e lembre que ele pode responder "desfazer" para reverter.
+7. NUNCA marque falta em aula sozinho. Se `reschedule_horizon` retornar uma proposta pendente de dispensa de aula (`class_skip`), apresente claramente as informações de saldo de faltas e peça confirmação ("sim" / "não").
 
 ESTADO ATUAL:
 Rotinas fixas (trabalho, sono, refeições, compromissos fixos):
@@ -809,7 +810,92 @@ Propostas pendentes de aprovação:
             }
             "get_schedule_overview" => {
                 let overview = self.service.overview().await?;
-                Ok((serde_json::to_value(overview)?, None))
+                let offset = FixedOffset::east_opt(self.service.config.local_tz_offset_minutes * 60)
+                    .unwrap_or_else(|| FixedOffset::east_opt(-180 * 60).unwrap());
+
+                let blocks_local: Vec<Value> = overview
+                    .blocks
+                    .iter()
+                    .map(|b| {
+                        let ls = b.start_at.with_timezone(&offset);
+                        let le = b.end_at.with_timezone(&offset);
+                        let wd = ls.weekday().num_days_from_monday() as u8;
+                        json!({
+                            "id": b.id,
+                            "kind": b.kind.as_str(),
+                            "title": b.title,
+                            "weekday_num": wd,
+                            "weekday_pt": weekday_full_pt(wd),
+                            "date_local": ls.format("%Y-%m-%d").to_string(),
+                            "start_local": ls.format("%H:%M").to_string(),
+                            "end_local": le.format("%H:%M").to_string(),
+                            "is_locked": b.is_locked,
+                            "is_skipped": b.is_skipped,
+                            "status": b.status.as_str(),
+                            "ref_id": b.ref_id,
+                            "course_id": b.course_id
+                        })
+                    })
+                    .collect();
+
+                let routines_local: Vec<Value> = overview
+                    .fixed_routines
+                    .iter()
+                    .map(|r| {
+                        let days_pt: Vec<&str> =
+                            r.weekdays.iter().map(|&d| weekday_full_pt(d)).collect();
+                        json!({
+                            "id": r.id,
+                            "name": r.name,
+                            "kind": r.kind.as_str(),
+                            "weekdays": r.weekdays,
+                            "weekdays_pt": days_pt,
+                            "start_local": format_hhmm(r.start_minute),
+                            "end_local": format_hhmm(r.end_minute),
+                            "active": r.active
+                        })
+                    })
+                    .collect();
+
+                let courses_local: Vec<Value> = overview
+                    .courses
+                    .iter()
+                    .map(|c| {
+                        let sessions_pt: Vec<Value> = c
+                            .sessions
+                            .iter()
+                            .map(|s| {
+                                json!({
+                                    "id": s.id,
+                                    "weekday": s.weekday,
+                                    "weekday_pt": weekday_full_pt(s.weekday),
+                                    "start_local": format_hhmm(s.start_minute),
+                                    "end_local": format_hhmm(s.end_minute),
+                                    "absence_weight": s.absence_weight
+                                })
+                            })
+                            .collect();
+                        json!({
+                            "course": c.course,
+                            "budget": c.budget,
+                            "sessions": sessions_pt
+                        })
+                    })
+                    .collect();
+
+                Ok((
+                    json!({
+                        "tz_offset_minutes": self.service.config.local_tz_offset_minutes,
+                        "blocks_local": blocks_local,
+                        "fixed_routines": routines_local,
+                        "courses": courses_local,
+                        "projects": overview.projects,
+                        "tasks": overview.tasks,
+                        "habits": overview.habits,
+                        "pending_proposals": overview.pending_proposals
+                    }),
+                    None,
+                ))
             }
             "import_timetable" => {
                 let timetable: ParsedTimetable = serde_json::from_value(args["timetable"].clone())
@@ -872,6 +958,18 @@ fn weekday_short_pt(wd: u8) -> &'static str {
         4 => "Sex",
         5 => "Sáb",
         _ => "Dom",
+    }
+}
+
+fn weekday_full_pt(wd: u8) -> &'static str {
+    match wd % 7 {
+        0 => "Segunda-feira",
+        1 => "Terça-feira",
+        2 => "Quarta-feira",
+        3 => "Quinta-feira",
+        4 => "Sexta-feira",
+        5 => "Sábado",
+        _ => "Domingo",
     }
 }
 
