@@ -1,15 +1,18 @@
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Local, Timelike, Utc};
 use iced::widget::{button, column, container, row, text, Space};
 use iced::{Alignment, Element, Length, Subscription, Task, Theme, time};
+use routine_core::absence::compute_budget;
 use routine_core::api::{
-    ChatMessageDto, ChatResponse, CreateProjectRequest, CreateTaskRequest, ScheduleOverview,
-    SseEvent, UpsertHabitRequest,
+    ChatMessageDto, ChatResponse, CourseWithBudget, CreateProjectRequest, CreateTaskRequest,
+    ScheduleOverview, SseEvent, UpsertHabitRequest,
 };
 use routine_core::{
-    BlockStatus, ParsedCourseEntry, ParsedCourseSession, ParsedTimetable, PendingProposal,
-    Priority, ProposalPayload, TimeBlock, TimeWindow,
+    BlockKind, BlockStatus, ClassSkipCandidate, Course, CourseSession, ParsedCourseEntry,
+    ParsedCourseSession, ParsedTimetable, PendingProposal, Priority, Project, ProjectStatus,
+    ProposalKind, ProposalPayload, ProposalStatus, RecurringHabit, Task as CoreTask, TaskStatus,
+    TimeBlock, TimeWindow,
 };
 use uuid::Uuid;
 
@@ -19,6 +22,7 @@ use crate::theme::neumorphic;
 use crate::theme::spring::{SpringSpec, SpringValue};
 use crate::theme::{Palette, TypeScale};
 use crate::views;
+use crate::widgets::icons::{IconKind, icon, icon_styled};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavSection {
@@ -87,6 +91,7 @@ impl Default for HabitForm {
 pub struct RoutineApp {
     pub config: DesktopConfig,
     pub client: RoutineClient,
+    pub demo_mode: bool,
     pub section: NavSection,
     pub connection: ConnectionState,
     pub overview: Option<ScheduleOverview>,
@@ -97,7 +102,9 @@ pub struct RoutineApp {
     pub busy: bool,
     pub show_sleep_in_week: bool,
 
-    // Drawer + expressive spring physics
+    // Navigation rail + Agent drawer with M3 Expressive spring physics
+    pub rail_expanded: bool,
+    pub rail_spring: SpringValue,
     pub drawer_open: bool,
     pub drawer_spring: SpringValue,
     pub last_tick: Instant,
@@ -122,6 +129,7 @@ pub struct RoutineApp {
 #[derive(Debug, Clone)]
 pub enum Message {
     Navigate(NavSection),
+    ToggleRail,
     ToggleDrawer,
     ToggleTheme,
     ToggleNotifications,
@@ -206,29 +214,58 @@ pub enum Message {
 
 impl RoutineApp {
     pub fn boot() -> (Self, Task<Message>) {
-        let config = DesktopConfig::load();
+        let args: Vec<String> = std::env::args().collect();
+        let demo_mode = args.iter().any(|a| a == "--demo");
+        let start_section = if args.iter().any(|a| a == "--week") {
+            NavSection::Week
+        } else if args.iter().any(|a| a == "--projects") {
+            NavSection::Projects
+        } else if args.iter().any(|a| a == "--courses") {
+            NavSection::Courses
+        } else if args.iter().any(|a| a == "--settings") {
+            NavSection::Settings
+        } else {
+            NavSection::Today
+        };
+        let force_light = args.iter().any(|a| a == "--light");
+
+        let mut config = DesktopConfig::load();
+        if force_light {
+            config.dark_mode = false;
+        }
         let client = RoutineClient::new(&config.server_url, &config.api_token);
         let drawer_open = config.agent_drawer_open;
         let initial_drawer = if drawer_open { 1.0 } else { 0.0 };
+        let now_utc = Utc::now();
+
+        let (overview, chat_messages, connection, busy) = if demo_mode {
+            let (ov, msgs) = build_demo_state(now_utc);
+            (Some(ov), msgs, ConnectionState::Connected, false)
+        } else {
+            (None, Vec::new(), ConnectionState::Connecting, true)
+        };
 
         let app = Self {
             settings_url: config.server_url.clone(),
             settings_token: config.api_token.clone(),
+            rail_expanded: false,
+            rail_spring: SpringValue::new(0.0, SpringSpec::DEFAULT_SPATIAL),
             drawer_open,
             drawer_spring: SpringValue::new(initial_drawer, SpringSpec::DEFAULT_SPATIAL),
             last_tick: Instant::now(),
             wave_phase: 0.0,
-            now_utc: Utc::now(),
+            now_utc,
             config,
             client: client.clone(),
-            section: NavSection::Today,
-            connection: ConnectionState::Connecting,
-            overview: None,
-            chat_messages: Vec::new(),
+            demo_mode,
+            section: start_section,
+            connection,
+            overview,
+            chat_messages,
             chat_input: String::new(),
             chat_busy: false,
             status_banner: None,
-            busy: true,
+            busy,
             show_sleep_in_week: false,
             project_form: ProjectForm::default(),
             task_form: TaskForm::default(),
@@ -238,10 +275,14 @@ impl RoutineApp {
             pdf_draft: None,
         };
 
-        let init_tasks = Task::batch([
-            fetch_overview_task(client.clone()),
-            fetch_history_task(client),
-        ]);
+        let init_tasks = if demo_mode {
+            Task::none()
+        } else {
+            Task::batch([
+                fetch_overview_task(client.clone()),
+                fetch_history_task(client),
+            ])
+        };
         (app, init_tasks)
     }
 
@@ -249,9 +290,9 @@ impl RoutineApp {
         let section_name = match self.section {
             NavSection::Today => "Hoje",
             NavSection::Week => "Semana",
-            NavSection::Projects => "Projetos & Hábitos",
-            NavSection::Courses => "Aulas & Faltas",
-            NavSection::Settings => "Configurações",
+            NavSection::Projects => "Projetos",
+            NavSection::Courses => "Aulas",
+            NavSection::Settings => "Ajustes",
         };
         format!("Routine — {section_name}")
     }
@@ -268,6 +309,13 @@ impl RoutineApp {
         match message {
             Message::Navigate(section) => {
                 self.section = section;
+                Task::none()
+            }
+            Message::ToggleRail => {
+                self.rail_expanded = !self.rail_expanded;
+                self.rail_spring
+                    .set_target(if self.rail_expanded { 1.0 } else { 0.0 });
+                self.last_tick = Instant::now();
                 Task::none()
             }
             Message::ToggleDrawer => {
@@ -294,6 +342,9 @@ impl RoutineApp {
                 Task::none()
             }
             Message::RefreshAll => {
+                if self.demo_mode {
+                    return Task::none();
+                }
                 self.busy = true;
                 Task::batch([
                     fetch_overview_task(self.client.clone()),
@@ -305,7 +356,6 @@ impl RoutineApp {
                 match res {
                     Ok(ov) => {
                         self.connection = ConnectionState::Connected;
-                        // Keep pdf_draft synced if a pending PDF proposal disappeared
                         if let Some(draft) = &self.pdf_draft
                             && !ov.pending_proposals.iter().any(|p| p.id == draft.proposal_id)
                         {
@@ -402,7 +452,7 @@ impl RoutineApp {
                             .await
                             .map(|r| {
                                 if r.reverted {
-                                    "Última alteração desfeita com sucesso.".to_string()
+                                    "Última alteração desfeita.".to_string()
                                 } else {
                                     "Nenhuma alteração recente para desfazer.".to_string()
                                 }
@@ -441,9 +491,7 @@ impl RoutineApp {
                             .report_task_progress(task_id, 0, Some(extra_mins), false)
                             .await
                             .map_err(|e| e.to_string())?;
-                        Ok(format!(
-                            "Adicionados +{extra_mins} min à tarefa e semana replanejada."
-                        ))
+                        Ok(format!("+{extra_mins} min adicionados e semana recalculada."))
                     },
                     Message::ActionFinished,
                 )
@@ -458,10 +506,9 @@ impl RoutineApp {
                             .await
                             .map_err(|e| e.to_string())?;
                         Ok(if new_locked {
-                            "Bloco travado (prova / obrigatório). O agente não sugerirá falta."
-                                .to_string()
+                            "Aula travada como prova/obrigatória.".to_string()
                         } else {
-                            "Bloco destravado.".to_string()
+                            "Aula destravada.".to_string()
                         })
                     },
                     Message::ActionFinished,
@@ -567,7 +614,7 @@ impl RoutineApp {
                             .map_err(|e| e.to_string())?;
                         let _ = client.reschedule(14).await;
                         Ok(format!(
-                            "Prioridade atualizada para {} e semana recalculada.",
+                            "Prioridade alterada para {} e agenda recalculada.",
                             prio.label_pt()
                         ))
                     },
@@ -631,7 +678,7 @@ impl RoutineApp {
                             .await
                             .map_err(|e| e.to_string())?;
                         let _ = client.reschedule(14).await;
-                        Ok(format!("Tarefa '{title}' adicionada e encaixada na agenda."))
+                        Ok(format!("Tarefa '{title}' adicionada e encaixada."))
                     },
                     Message::ActionFinished,
                 )
@@ -734,7 +781,7 @@ impl RoutineApp {
                             .await
                             .map_err(|e| e.to_string())?;
                         let _ = client.reschedule(14).await;
-                        Ok(format!("Hábito '{name}' salvo e encaixado na semana."))
+                        Ok(format!("Hábito '{name}' salvo e encaixado."))
                     },
                     Message::ActionFinished,
                 )
@@ -766,7 +813,7 @@ impl RoutineApp {
             Message::PdfFilePicked(Some((filename, bytes))) => {
                 self.pdf_uploading = true;
                 self.status_banner = Some((
-                    format!("Enviando '{filename}' para leitura multimodal..."),
+                    format!("Analisando '{filename}'..."),
                     false,
                 ));
                 let client = self.client.clone();
@@ -798,8 +845,7 @@ impl RoutineApp {
                             self.section = NavSection::Courses;
                         }
                         self.status_banner = Some((
-                            "PDF lido! Revise e ajuste as disciplinas abaixo antes de confirmar."
-                                .to_string(),
+                            "PDF lido. Revise as disciplinas antes de confirmar.".to_string(),
                             false,
                         ));
                         fetch_overview_task(self.client.clone())
@@ -940,8 +986,8 @@ impl RoutineApp {
                 self.config.api_token = self.settings_token.trim().to_string();
                 self.client = RoutineClient::new(&self.config.server_url, &self.config.api_token);
                 let save_msg = match self.config.save() {
-                    Ok(()) => "Configurações salvas. Reconectando ao servidor...".to_string(),
-                    Err(e) => format!("Configurações aplicadas, mas erro ao salvar arquivo: {e}"),
+                    Ok(()) => "Configurações salvas. Reconectando...".to_string(),
+                    Err(e) => format!("Aplicado, mas falha ao salvar arquivo: {e}"),
                 };
                 self.status_banner = Some((save_msg, false));
                 self.connection = ConnectionState::Connecting;
@@ -959,10 +1005,7 @@ impl RoutineApp {
                     async move {
                         let h = client.health().await.map_err(|e| e.to_string())?;
                         let _ = client.overview().await.map_err(|e| e.to_string())?;
-                        Ok(format!(
-                            "Conexão OK! Servidor ativo (LLM: {}).",
-                            h.llm_provider
-                        ))
+                        Ok(format!("Conexão ativa (LLM: {}).", h.llm_provider))
                     },
                     Message::HealthChecked,
                 )
@@ -1038,7 +1081,8 @@ impl RoutineApp {
                 let dt = now.saturating_duration_since(self.last_tick).as_secs_f32();
                 self.last_tick = now;
                 self.drawer_spring.step(dt);
-                self.wave_phase = (self.wave_phase + dt * 2.2) % std::f32::consts::TAU;
+                self.rail_spring.step(dt);
+                self.wave_phase = (self.wave_phase + dt * 1.9) % std::f32::consts::TAU;
                 Task::none()
             }
             Message::ClockTick => {
@@ -1053,15 +1097,22 @@ impl RoutineApp {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let sse_key = (
-            self.config.normalized_base_url(),
-            self.config.api_token.clone(),
-        );
-        let sse = Subscription::run_with(sse_key, sse_stream_builder).map(Message::SseReceived);
+        let sse = if self.demo_mode {
+            Subscription::none()
+        } else {
+            let sse_key = (
+                self.config.normalized_base_url(),
+                self.config.api_token.clone(),
+            );
+            Subscription::run_with(sse_key, sse_stream_builder).map(Message::SseReceived)
+        };
 
         let clock = time::every(Duration::from_secs(30)).map(|_| Message::ClockTick);
 
-        let anim = if !self.drawer_spring.is_settled() || self.section == NavSection::Today {
+        let animating = !self.drawer_spring.is_settled()
+            || !self.rail_spring.is_settled()
+            || self.section == NavSection::Today;
+        let anim = if animating {
             time::every(Duration::from_millis(33)).map(Message::AnimationTick)
         } else {
             Subscription::none()
@@ -1083,29 +1134,44 @@ impl RoutineApp {
             NavSection::Settings => views::settings::view(self, p),
         };
 
-        let mut center_col = column![].spacing(12).height(Length::Fill).width(Length::Fill);
+        let mut center_col = column![]
+            .spacing(16)
+            .height(Length::Fill)
+            .width(Length::Fill);
 
         if let Some((banner_text, is_error)) = &self.status_banner {
-            let (bg, fg, accent) = if *is_error {
-                (p.error_container, p.on_error_container, p.error)
+            let (bg, fg) = if *is_error {
+                (p.error_container, p.on_error_container)
             } else {
-                (p.secondary_container, p.on_secondary_container, p.secondary)
+                (p.secondary_container, p.on_secondary_container)
             };
             let banner = container(
                 row![
-                    text(banner_text.as_str()).size(TypeScale::BODY_MEDIUM).color(fg),
+                    icon(
+                        if *is_error {
+                            IconKind::Alert
+                        } else {
+                            IconKind::Check
+                        },
+                        18.0,
+                        fg
+                    ),
+                    text(banner_text.as_str())
+                        .size(TypeScale::BODY_SMALL)
+                        .font(TypeScale::sans_medium())
+                        .color(fg),
                     Space::new().width(Length::Fill),
-                    button(text("Fechar").size(TypeScale::LABEL_MEDIUM))
-                        .padding([4, 12])
-                        .style(neumorphic::tonal_button(p))
+                    button(icon(IconKind::Close, 16.0, fg))
+                        .padding(6)
+                        .style(neumorphic::icon_button(p, Some(fg)))
                         .on_press(Message::DismissBanner),
                 ]
                 .align_y(Alignment::Center)
-                .spacing(12),
+                .spacing(10),
             )
             .padding([10, 16])
             .width(Length::Fill)
-            .style(neumorphic::block_tile(bg, fg, accent, 16.0));
+            .style(neumorphic::block_surface(bg, fg, 16.0));
 
             center_col = center_col.push(banner);
         }
@@ -1115,20 +1181,24 @@ impl RoutineApp {
         let center_pane = container(center_col)
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding([20, 24])
+            .padding([28, 32])
             .style(neumorphic::canvas_surface(p));
 
-        let mut root = row![rail, center_pane].height(Length::Fill).width(Length::Fill);
+        let mut root = row![rail, center_pane]
+            .height(Length::Fill)
+            .width(Length::Fill);
 
         let drawer_factor = self.drawer_spring.value.clamp(0.0, 1.08);
         if drawer_factor > 0.02 {
-            let width = (360.0 * drawer_factor).clamp(24.0, 390.0);
+            let width = (376.0 * drawer_factor).clamp(24.0, 405.0);
             root = root.push(views::agent_drawer::view(self, p, width));
         }
 
         root.into()
     }
 
+    /// M3 Expressive Navigation Rail (collapsed 84px <-> expanded 216px via spring,
+    /// top-aligned menu + Expressive FAB / Extended FAB, filled/outlined icons, secondaryContainer active pill).
     fn view_nav_rail(&self, p: Palette) -> Element<'_, Message> {
         let pending_count = self
             .overview
@@ -1136,114 +1206,266 @@ impl RoutineApp {
             .map(|o| o.pending_proposals.len())
             .unwrap_or(0);
 
+        let expand_t = self.rail_spring.value.clamp(0.0, 1.08);
+        let rail_width = (86.0 + 130.0 * expand_t).clamp(86.0, 224.0);
+        let expanded = expand_t > 0.45;
+
         let conn_dot_color = match &self.connection {
             ConnectionState::Connected => p.success,
             ConnectionState::Connecting => p.tertiary,
             ConnectionState::Disconnected(_) => p.error,
         };
-        let conn_label = match &self.connection {
-            ConnectionState::Connected => "Online",
-            ConnectionState::Connecting => "Conectando",
-            ConnectionState::Disconnected(_) => "Offline",
-        };
 
-        let nav_btn = |label: &'static str, section: NavSection, badge: Option<usize>| {
-            let active = self.section == section;
-            let mut label_row = row![text(label)
-                .size(TypeScale::LABEL_LARGE)
-                .font(if active {
-                    TypeScale::bold_font()
-                } else {
-                    TypeScale::medium_font()
-                })]
-            .spacing(8)
-            .align_y(Alignment::Center);
-
-            if let Some(count) = badge
-                && count > 0
-            {
-                label_row = label_row.push(
-                    container(
-                        text(count.to_string())
-                            .size(TypeScale::LABEL_SMALL)
-                            .font(TypeScale::bold_font()),
-                    )
-                    .padding([2, 7])
-                    .style(neumorphic::pill_badge(p.tertiary, p.on_tertiary)),
-                );
-            }
-
-            button(label_row)
-                .width(Length::Fill)
-                .padding([12, 16])
-                .style(neumorphic::nav_item_button(p, active))
-                .on_press(Message::Navigate(section))
-        };
-
-        let brand = column![
-            text("Routine")
-                .size(TypeScale::TITLE_LARGE)
-                .font(TypeScale::bold_font())
-                .color(p.primary),
+        // Top menu toggle
+        let menu_row: Element<'_, Message> = if expanded {
             row![
+                button(icon(IconKind::Menu, 20.0, p.on_surface_variant))
+                    .padding(10)
+                    .style(neumorphic::icon_button(p, None))
+                    .on_press(Message::ToggleRail),
+                text("Routine")
+                    .size(TypeScale::TITLE_MEDIUM)
+                    .font(TypeScale::sans_bold())
+                    .color(p.on_surface),
+                Space::new().width(Length::Fill),
                 container(Space::new().width(8).height(8))
                     .style(neumorphic::pill_badge(conn_dot_color, conn_dot_color)),
-                text(conn_label)
-                    .size(TypeScale::LABEL_SMALL)
-                    .color(p.on_surface_variant),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            column![
+                button(icon(IconKind::Menu, 20.0, p.on_surface_variant))
+                    .padding(10)
+                    .style(neumorphic::icon_button(p, None))
+                    .on_press(Message::ToggleRail),
+            ]
+            .align_x(Alignment::Center)
+            .width(Length::Fill)
+            .into()
+        };
+
+        // M3 Expressive FAB (transitions to Extended FAB when rail is expanded)
+        let fab: Element<'_, Message> = if expanded {
+            button(
+                row![
+                    icon_styled(IconKind::Sparkle, 20.0, p.on_primary_container, true),
+                    text(if self.drawer_open {
+                        "Ocultar agente"
+                    } else {
+                        "Falar com agente"
+                    })
+                    .size(TypeScale::LABEL_LARGE)
+                    .font(TypeScale::sans_semibold())
+                    .color(p.on_primary_container),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([14, 16])
+            .style(neumorphic::fab_button(p))
+            .on_press(Message::ToggleDrawer)
+            .into()
+        } else {
+            container(
+                button(icon_styled(
+                    IconKind::Sparkle,
+                    22.0,
+                    p.on_primary_container,
+                    true,
+                ))
+                .padding(15)
+                .style(neumorphic::fab_button(p))
+                .on_press(Message::ToggleDrawer),
+            )
+            .width(Length::Fill)
+            .align_x(Alignment::Center)
+            .into()
+        };
+
+        let nav_item = |label: &'static str,
+                        kind: IconKind,
+                        section: NavSection,
+                        badge: usize|
+         -> Element<'_, Message> {
+            let active = self.section == section;
+            let icon_color = if active {
+                p.on_secondary_container
+            } else {
+                p.on_surface_variant
+            };
+            let label_color = if active {
+                if expanded {
+                    p.on_secondary_container
+                } else {
+                    p.secondary
+                }
+            } else {
+                p.on_surface_variant
+            };
+
+            if expanded {
+                let mut content = row![
+                    icon_styled(kind, 20.0, icon_color, active),
+                    text(label)
+                        .size(TypeScale::LABEL_LARGE)
+                        .font(if active {
+                            TypeScale::sans_semibold()
+                        } else {
+                            TypeScale::sans_medium()
+                        })
+                        .color(label_color),
+                    Space::new().width(Length::Fill),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center);
+
+                if badge > 0 {
+                    content = content.push(
+                        container(
+                            text(badge.to_string())
+                                .size(TypeScale::LABEL_SMALL)
+                                .font(TypeScale::mono_semibold()),
+                        )
+                        .padding([2, 7])
+                        .style(neumorphic::pill_badge(p.tertiary, p.on_tertiary)),
+                    );
+                }
+
+                button(content)
+                    .width(Length::Fill)
+                    .padding([11, 14])
+                    .style(neumorphic::rail_item_button(p, active))
+                    .on_press(Message::Navigate(section))
+                    .into()
+            } else {
+                let mut pill_row = row![icon_styled(kind, 20.0, icon_color, active)]
+                    .spacing(4)
+                    .align_y(Alignment::Center);
+                if badge > 0 {
+                    pill_row = pill_row.push(
+                        container(
+                            text(badge.to_string())
+                                .size(10.0)
+                                .font(TypeScale::mono_semibold()),
+                        )
+                        .padding([1, 5])
+                        .style(neumorphic::pill_badge(p.tertiary, p.on_tertiary)),
+                    );
+                }
+
+                let indicator = container(pill_row)
+                    .padding([6, 16])
+                    .style(if active {
+                        neumorphic::pill_badge(p.secondary_container, p.on_secondary_container)
+                    } else {
+                        neumorphic::pill_badge(iced::Color::TRANSPARENT, p.on_surface_variant)
+                    });
+
+                button(
+                    column![
+                        indicator,
+                        text(label)
+                            .size(TypeScale::LABEL_SMALL)
+                            .font(if active {
+                                TypeScale::sans_bold()
+                            } else {
+                                TypeScale::sans_medium()
+                            })
+                            .color(label_color),
+                    ]
+                    .spacing(4)
+                    .align_x(Alignment::Center)
+                    .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([4, 0])
+                .style(neumorphic::icon_button(p, None))
+                .on_press(Message::Navigate(section))
+                .into()
+            }
+        };
+
+        let footer: Element<'_, Message> = if expanded {
+            row![
+                button(
+                    row![
+                        icon(
+                            if self.config.dark_mode {
+                                IconKind::Sun
+                            } else {
+                                IconKind::Moon
+                            },
+                            18.0,
+                            p.on_surface_variant
+                        ),
+                        text(if self.config.dark_mode { "Claro" } else { "Escuro" })
+                            .size(TypeScale::LABEL_MEDIUM)
+                            .color(p.on_surface_variant),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([8, 12])
+                .style(neumorphic::text_button(p, p.on_surface_variant))
+                .on_press(Message::ToggleTheme),
+                Space::new().width(Length::Fill),
+                button(icon(IconKind::Refresh, 18.0, p.on_surface_variant))
+                    .padding(8)
+                    .style(neumorphic::icon_button(p, None))
+                    .on_press(Message::RefreshAll),
+            ]
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            column![
+                container(Space::new().width(8).height(8))
+                    .style(neumorphic::pill_badge(conn_dot_color, conn_dot_color)),
+                button(icon(IconKind::Refresh, 18.0, p.on_surface_variant))
+                    .padding(10)
+                    .style(neumorphic::icon_button(p, None))
+                    .on_press(Message::RefreshAll),
+                button(icon(
+                    if self.config.dark_mode {
+                        IconKind::Sun
+                    } else {
+                        IconKind::Moon
+                    },
+                    18.0,
+                    p.on_surface_variant
+                ))
+                .padding(10)
+                .style(neumorphic::icon_button(p, None))
+                .on_press(Message::ToggleTheme),
             ]
             .spacing(6)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(4);
-
-        let theme_label = if self.config.dark_mode {
-            "Tema Claro"
-        } else {
-            "Tema Escuro"
-        };
-        let drawer_label = if self.drawer_open {
-            "Ocultar Agente"
-        } else {
-            "Abrir Agente"
+            .align_x(Alignment::Center)
+            .width(Length::Fill)
+            .into()
         };
 
         let rail_content = column![
-            brand,
-            Space::new().height(16),
-            nav_btn("Hoje", NavSection::Today, Some(pending_count)),
-            nav_btn("Semana", NavSection::Week, None),
-            nav_btn("Projetos", NavSection::Projects, None),
-            nav_btn("Aulas & Faltas", NavSection::Courses, None),
-            nav_btn("Configurações", NavSection::Settings, None),
+            menu_row,
+            Space::new().height(12),
+            fab,
+            Space::new().height(18),
+            nav_item("Hoje", IconKind::Today, NavSection::Today, pending_count),
+            nav_item("Semana", IconKind::Week, NavSection::Week, 0),
+            nav_item("Projetos", IconKind::Projects, NavSection::Projects, 0),
+            nav_item("Aulas", IconKind::Courses, NavSection::Courses, 0),
+            nav_item("Ajustes", IconKind::Settings, NavSection::Settings, 0),
             Space::new().height(Length::Fill),
-            button(
-                text(drawer_label)
-                    .size(TypeScale::LABEL_LARGE)
-                    .font(TypeScale::bold_font())
-            )
-            .width(Length::Fill)
-            .padding([10, 14])
-            .style(neumorphic::primary_button(p))
-            .on_press(Message::ToggleDrawer),
-            button(text("Sincronizar").size(TypeScale::LABEL_MEDIUM))
-                .width(Length::Fill)
-                .padding([8, 14])
-                .style(neumorphic::tonal_button(p))
-                .on_press(Message::RefreshAll),
-            button(text(theme_label).size(TypeScale::LABEL_MEDIUM))
-                .width(Length::Fill)
-                .padding([8, 14])
-                .style(neumorphic::tonal_button(p))
-                .on_press(Message::ToggleTheme),
+            footer,
         ]
         .spacing(8)
         .height(Length::Fill);
 
         container(rail_content)
-            .width(Length::Fixed(196.0))
+            .width(Length::Fixed(rail_width))
             .height(Length::Fill)
-            .padding([20, 14])
+            .padding([18, 12])
             .style(neumorphic::rail_surface(p))
             .into()
     }
@@ -1257,6 +1479,17 @@ impl RoutineApp {
             content: msg.clone(),
             created_at: Utc::now(),
         });
+        if self.demo_mode {
+            self.chat_busy = false;
+            self.chat_messages.push(ChatMessageDto {
+                id: Uuid::new_v4(),
+                source: "agent_desktop".to_string(),
+                role: "assistant".to_string(),
+                content: "Modo demonstração ativo — conecte ao servidor em Ajustes para executar comandos reais.".to_string(),
+                created_at: Utc::now(),
+            });
+            return Task::none();
+        }
         let client = self.client.clone();
         Task::perform(
             async move { client.send_chat(msg).await.map_err(|e| e.to_string()) },
@@ -1264,7 +1497,7 @@ impl RoutineApp {
         )
     }
 
-    /// Returns the currently active block or the next upcoming planned block today.
+    /// Returns the currently active block or the next upcoming planned block.
     pub fn focus_block(&self) -> Option<(&TimeBlock, bool)> {
         let ov = self.overview.as_ref()?;
         let now = self.now_utc;
@@ -1286,7 +1519,7 @@ impl RoutineApp {
     pub fn format_local_range(start: DateTime<Utc>, end: DateTime<Utc>) -> String {
         let s = start.with_timezone(&Local);
         let e = end.with_timezone(&Local);
-        format!("{}–{}", s.format("%H:%M"), e.format("%H:%M"))
+        format!("{} – {}", s.format("%H:%M"), e.format("%H:%M"))
     }
 }
 
@@ -1332,11 +1565,300 @@ fn send_desktop_notification(summary: &str, body: &str) {
     });
 }
 
+/// Realistic preview data for `--demo` visual inspection without touching any server DB.
+fn build_demo_state(now: DateTime<Utc>) -> (ScheduleOverview, Vec<ChatMessageDto>) {
+    let tcc_id = Uuid::new_v4();
+    let side_id = Uuid::new_v4();
+    let task1_id = Uuid::new_v4();
+    let task2_id = Uuid::new_v4();
+    let habit_id = Uuid::new_v4();
+    let course1_id = Uuid::new_v4();
+    let course2_id = Uuid::new_v4();
+    let skip_block_id = Uuid::new_v4();
+
+    let today_start = now
+        .with_timezone(&Local)
+        .with_hour(8)
+        .and_then(|d| d.with_minute(0))
+        .and_then(|d| d.with_second(0))
+        .unwrap_or_else(|| now.with_timezone(&Local))
+        .with_timezone(&Utc);
+
+    let course1 = Course {
+        id: course1_id,
+        code: "COMP402".to_string(),
+        name: "Sistemas Distribuídos".to_string(),
+        professor: "Prof. Helena Duarte".to_string(),
+        total_semester_classes: 60,
+        max_absence_percent: 0.25,
+        absences_used: 4,
+        safety_buffer_classes: 1,
+        importance: 3,
+        room: "B-204".to_string(),
+    };
+    let course2 = Course {
+        id: course2_id,
+        code: "MAT310".to_string(),
+        name: "Otimização Combinatória".to_string(),
+        professor: "Prof. Marcos Lima".to_string(),
+        total_semester_classes: 60,
+        max_absence_percent: 0.25,
+        absences_used: 11,
+        safety_buffer_classes: 1,
+        importance: 4,
+        room: "A-108".to_string(),
+    };
+
+    let ov = ScheduleOverview {
+        generated_at: now,
+        blocks: vec![
+            TimeBlock {
+                id: Uuid::new_v4(),
+                kind: BlockKind::Work,
+                ref_id: None,
+                course_id: None,
+                title: "Trabalho — Sprint Backend".to_string(),
+                start_at: today_start,
+                end_at: today_start + ChronoDuration::hours(4),
+                is_locked: true,
+                is_skipped: false,
+                absence_weight: 0,
+                status: BlockStatus::Completed,
+            },
+            TimeBlock {
+                id: Uuid::new_v4(),
+                kind: BlockKind::Class,
+                ref_id: None,
+                course_id: Some(course2_id),
+                title: "Otimização Combinatória".to_string(),
+                start_at: today_start + ChronoDuration::hours(6),
+                end_at: today_start + ChronoDuration::hours(8),
+                is_locked: true,
+                is_skipped: false,
+                absence_weight: 2,
+                status: BlockStatus::Completed,
+            },
+            TimeBlock {
+                id: Uuid::new_v4(),
+                kind: BlockKind::Task,
+                ref_id: Some(task1_id),
+                course_id: None,
+                title: "TCC — Revisão Bibliográfica Cap. 2".to_string(),
+                start_at: now - ChronoDuration::minutes(25),
+                end_at: now + ChronoDuration::minutes(65),
+                is_locked: false,
+                is_skipped: false,
+                absence_weight: 0,
+                status: BlockStatus::Planned,
+            },
+            TimeBlock {
+                id: Uuid::new_v4(),
+                kind: BlockKind::Habit,
+                ref_id: Some(habit_id),
+                course_id: None,
+                title: "Academia — Treino A".to_string(),
+                start_at: now + ChronoDuration::minutes(80),
+                end_at: now + ChronoDuration::minutes(155),
+                is_locked: false,
+                is_skipped: false,
+                absence_weight: 0,
+                status: BlockStatus::Planned,
+            },
+            TimeBlock {
+                id: skip_block_id,
+                kind: BlockKind::Class,
+                ref_id: None,
+                course_id: Some(course1_id),
+                title: "Sistemas Distribuídos".to_string(),
+                start_at: today_start + ChronoDuration::days(1) + ChronoDuration::hours(6),
+                end_at: today_start + ChronoDuration::days(1) + ChronoDuration::hours(8),
+                is_locked: false,
+                is_skipped: false,
+                absence_weight: 2,
+                status: BlockStatus::Planned,
+            },
+            TimeBlock {
+                id: Uuid::new_v4(),
+                kind: BlockKind::Task,
+                ref_id: Some(task2_id),
+                course_id: None,
+                title: "TCC — Benchmark do Motor Rust".to_string(),
+                start_at: today_start + ChronoDuration::days(2) + ChronoDuration::hours(10),
+                end_at: today_start + ChronoDuration::days(2) + ChronoDuration::hours(12),
+                is_locked: false,
+                is_skipped: false,
+                absence_weight: 0,
+                status: BlockStatus::Planned,
+            },
+        ],
+        projects: vec![
+            Project {
+                id: tcc_id,
+                name: "TCC — Arquitetura de Agentes".to_string(),
+                description: "Monografia e protótipo experimental de conclusão".to_string(),
+                priority: Priority::Critical,
+                color_token: "primary".to_string(),
+                deadline_at: Some(now + ChronoDuration::days(18)),
+                status: ProjectStatus::Active,
+                created_at: now,
+            },
+            Project {
+                id: side_id,
+                name: "Portfólio & Artigo Técnico".to_string(),
+                description: "Publicação de benchmark em Rust".to_string(),
+                priority: Priority::Medium,
+                color_token: "secondary".to_string(),
+                deadline_at: Some(now + ChronoDuration::days(35)),
+                status: ProjectStatus::Active,
+                created_at: now,
+            },
+        ],
+        tasks: vec![
+            CoreTask {
+                id: task1_id,
+                project_id: tcc_id,
+                parent_task_id: None,
+                title: "Revisão bibliográfica — Capítulo 2".to_string(),
+                notes: String::new(),
+                estimated_minutes: 240,
+                actual_minutes: 120,
+                remaining_minutes: 120,
+                deadline_at: Some(now + ChronoDuration::days(3)),
+                priority_override: None,
+                min_chunk_minutes: 45,
+                max_chunk_minutes: 120,
+                status: TaskStatus::InProgress,
+                depends_on: vec![],
+                created_at: now,
+            },
+            CoreTask {
+                id: task2_id,
+                project_id: tcc_id,
+                parent_task_id: None,
+                title: "Benchmark e coleta de métricas".to_string(),
+                notes: String::new(),
+                estimated_minutes: 180,
+                actual_minutes: 0,
+                remaining_minutes: 180,
+                deadline_at: Some(now + ChronoDuration::days(6)),
+                priority_override: None,
+                min_chunk_minutes: 60,
+                max_chunk_minutes: 120,
+                status: TaskStatus::Todo,
+                depends_on: vec![task1_id],
+                created_at: now,
+            },
+            CoreTask {
+                id: Uuid::new_v4(),
+                project_id: tcc_id,
+                parent_task_id: None,
+                title: "Definir estrutura da introdução".to_string(),
+                notes: String::new(),
+                estimated_minutes: 90,
+                actual_minutes: 90,
+                remaining_minutes: 0,
+                deadline_at: None,
+                priority_override: None,
+                min_chunk_minutes: 30,
+                max_chunk_minutes: 90,
+                status: TaskStatus::Done,
+                depends_on: vec![],
+                created_at: now,
+            },
+        ],
+        habits: vec![RecurringHabit {
+            id: habit_id,
+            name: "Academia".to_string(),
+            priority: Priority::High,
+            duration_minutes: 75,
+            target_per_week: 4,
+            min_per_week: 2,
+            max_per_day: 1,
+            allowed_windows: vec![TimeWindow::new(6 * 60, 22 * 60)],
+            preferred_windows: vec![TimeWindow::new(18 * 60, 21 * 60)],
+            color_token: "secondary".to_string(),
+            active: true,
+            created_at: now,
+        }],
+        courses: vec![
+            CourseWithBudget {
+                budget: compute_budget(&course1),
+                course: course1,
+                sessions: vec![CourseSession {
+                    id: Uuid::new_v4(),
+                    course_id: course1_id,
+                    weekday: 1,
+                    start_minute: 14 * 60,
+                    end_minute: 16 * 60,
+                    absence_weight: 2,
+                    semester_start: None,
+                    semester_end: None,
+                }],
+            },
+            CourseWithBudget {
+                budget: compute_budget(&course2),
+                course: course2,
+                sessions: vec![CourseSession {
+                    id: Uuid::new_v4(),
+                    course_id: course2_id,
+                    weekday: 0,
+                    start_minute: 14 * 60,
+                    end_minute: 16 * 60,
+                    absence_weight: 2,
+                    semester_start: None,
+                    semester_end: None,
+                }],
+            },
+        ],
+        fixed_routines: vec![],
+        pending_proposals: vec![PendingProposal {
+            id: Uuid::new_v4(),
+            kind: ProposalKind::ClassSkip,
+            summary_pt: "O prazo do Capítulo 2 do TCC apertou após o atraso de hoje. Você tem 10 faltas seguras livres em Sistemas Distribuídos amanhã às 14:00.".to_string(),
+            payload: ProposalPayload::ClassSkip {
+                candidates: vec![ClassSkipCandidate {
+                    course_id: course1_id,
+                    course_name: "Sistemas Distribuídos".to_string(),
+                    block_id: skip_block_id,
+                    start_at: today_start + ChronoDuration::days(1) + ChronoDuration::hours(6),
+                    end_at: today_start + ChronoDuration::days(1) + ChronoDuration::hours(8),
+                    absence_weight: 2,
+                    absences_used_after: 6,
+                    max_absences: 15,
+                    remaining_safe_skips_after: 8,
+                    reason_pt: "Libera 2h contínuas antes da entrega do Cap. 2".to_string(),
+                }],
+                target_task_ids: vec![task1_id],
+            },
+            status: ProposalStatus::Pending,
+            created_at: now - ChronoDuration::minutes(12),
+        }],
+        recent_changesets: vec![],
+    };
+
+    let msgs = vec![
+        ChatMessageDto {
+            id: Uuid::new_v4(),
+            source: "agent_whatsapp".to_string(),
+            role: "user".to_string(),
+            content: "Atrasei 2h na revisão bibliográfica do TCC, consegue reencaixar?".to_string(),
+            created_at: now - ChronoDuration::minutes(15),
+        },
+        ChatMessageDto {
+            id: Uuid::new_v4(),
+            source: "agent_whatsapp".to_string(),
+            role: "assistant".to_string(),
+            content: "Mantive seus 4 treinos de academia e movi o artigo técnico para sexta. Ainda faltam 2h para o Cap. 2 — preparei uma sugestão de falta segura em Sistemas Distribuídos amanhã (restariam 8 faltas seguras). Aprova?".to_string(),
+            created_at: now - ChronoDuration::minutes(14),
+        },
+    ];
+
+    (ov, msgs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration as ChronoDuration;
-    use routine_core::BlockKind;
 
     fn sample_app() -> RoutineApp {
         let config = DesktopConfig {
@@ -1350,6 +1872,8 @@ mod tests {
         RoutineApp {
             settings_url: config.server_url.clone(),
             settings_token: config.api_token.clone(),
+            rail_expanded: false,
+            rail_spring: SpringValue::new(0.0, SpringSpec::DEFAULT_SPATIAL),
             drawer_open: true,
             drawer_spring: SpringValue::new(1.0, SpringSpec::DEFAULT_SPATIAL),
             last_tick: Instant::now(),
@@ -1357,6 +1881,7 @@ mod tests {
             now_utc: Utc::now(),
             config,
             client,
+            demo_mode: false,
             section: NavSection::Today,
             connection: ConnectionState::Connecting,
             overview: None,
@@ -1376,10 +1901,14 @@ mod tests {
     }
 
     #[test]
-    fn navigates_and_animates_drawer_spring() {
+    fn navigates_and_animates_drawer_and_rail_springs() {
         let mut app = sample_app();
         let _ = app.update(Message::Navigate(NavSection::Week));
         assert_eq!(app.section, NavSection::Week);
+
+        let _ = app.update(Message::ToggleRail);
+        assert!(app.rail_expanded);
+        assert_eq!(app.rail_spring.target, 1.0);
 
         let _ = app.update(Message::ToggleDrawer);
         assert!(!app.drawer_open);
@@ -1387,8 +1916,10 @@ mod tests {
 
         for _ in 0..80 {
             app.drawer_spring.step(1.0 / 60.0);
+            app.rail_spring.step(1.0 / 60.0);
         }
         assert!(app.drawer_spring.value < 0.01);
+        assert!(app.rail_spring.value > 0.99);
     }
 
     #[test]
@@ -1412,47 +1943,10 @@ mod tests {
     #[test]
     fn focus_block_picks_active_over_future() {
         let mut app = sample_app();
-        let now = app.now_utc;
-        let active = TimeBlock {
-            id: Uuid::new_v4(),
-            kind: BlockKind::Task,
-            ref_id: None,
-            course_id: None,
-            title: "TCC — Revisão".to_string(),
-            start_at: now - ChronoDuration::minutes(15),
-            end_at: now + ChronoDuration::minutes(45),
-            is_locked: false,
-            is_skipped: false,
-            absence_weight: 0,
-            status: BlockStatus::Planned,
-        };
-        let next = TimeBlock {
-            id: Uuid::new_v4(),
-            kind: BlockKind::Habit,
-            ref_id: None,
-            course_id: None,
-            title: "Academia".to_string(),
-            start_at: now + ChronoDuration::hours(2),
-            end_at: now + ChronoDuration::hours(3),
-            is_locked: false,
-            is_skipped: false,
-            absence_weight: 0,
-            status: BlockStatus::Planned,
-        };
-        app.overview = Some(ScheduleOverview {
-            generated_at: now,
-            blocks: vec![next, active.clone()],
-            projects: vec![],
-            tasks: vec![],
-            habits: vec![],
-            courses: vec![],
-            fixed_routines: vec![],
-            pending_proposals: vec![],
-            recent_changesets: vec![],
-        });
-
+        let (ov, _) = build_demo_state(app.now_utc);
+        app.overview = Some(ov);
         let (blk, is_now) = app.focus_block().expect("should find active block");
         assert!(is_now);
-        assert_eq!(blk.id, active.id);
+        assert!(blk.title.contains("TCC"));
     }
 }

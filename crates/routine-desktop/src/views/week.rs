@@ -6,7 +6,8 @@ use routine_core::{BlockKind, BlockStatus, TimeBlock};
 use crate::app::{Message, RoutineApp};
 use crate::theme::neumorphic;
 use crate::theme::{Palette, Radius, TypeScale};
-use crate::views::{block_colors, block_kind_label, weekday_short_pt};
+use crate::views::{block_colors, weekday_short_pt};
+use crate::widgets::icons::{IconKind, icon};
 
 pub fn view<'a>(app: &'a RoutineApp, p: Palette) -> Element<'a, Message> {
     let today_local = app.now_utc.with_timezone(&Local).date_naive();
@@ -15,49 +16,65 @@ pub fn view<'a>(app: &'a RoutineApp, p: Palette) -> Element<'a, Message> {
         column![
             text("Semana")
                 .size(TypeScale::HEADLINE_MEDIUM)
-                .font(TypeScale::medium_font())
+                .font(TypeScale::sans_bold())
                 .color(p.on_surface),
-            text("Próximos 7 dias • clique em qualquer aula para marcar como prova / obrigatória")
+            text("Próximos 7 dias  ·  use o cadeado em qualquer aula para marcar prova")
                 .size(TypeScale::BODY_SMALL)
                 .color(p.on_surface_variant),
         ]
-        .spacing(2),
+        .spacing(4),
         Space::new().width(Length::Fill),
         button(
-            text(if app.show_sleep_in_week {
-                "Ocultar Sono"
+            if app.show_sleep_in_week {
+                row![
+                    icon(IconKind::Check, 14.0, p.on_secondary_container),
+                    text("Sono")
+                        .size(TypeScale::LABEL_MEDIUM)
+                        .font(TypeScale::sans_semibold()),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
             } else {
-                "Mostrar Sono"
-            })
-            .size(TypeScale::LABEL_MEDIUM)
+                row![
+                    text("Sono")
+                        .size(TypeScale::LABEL_MEDIUM)
+                        .font(TypeScale::sans_medium()),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+            },
         )
         .padding([8, 14])
-        .style(neumorphic::chip_button(p, app.show_sleep_in_week))
+        .style(neumorphic::toggle_chip(p, app.show_sleep_in_week))
         .on_press(Message::ToggleShowSleep),
-        button(text("Desfazer").size(TypeScale::LABEL_LARGE))
-            .padding([8, 14])
-            .style(neumorphic::tonal_button(p))
+        button(icon(IconKind::Undo, 18.0, p.on_surface_variant))
+            .padding(10)
+            .style(neumorphic::icon_button(p, None))
             .on_press(Message::TriggerUndo),
         button(
-            text("Replanejar")
-                .size(TypeScale::LABEL_LARGE)
-                .font(TypeScale::bold_font())
+            row![
+                icon(IconKind::Refresh, 16.0, p.on_primary),
+                text("Replanejar")
+                    .size(TypeScale::LABEL_LARGE)
+                    .font(TypeScale::sans_semibold()),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         )
-        .padding([8, 16])
-        .style(neumorphic::primary_button(p))
+        .padding([10, 18])
+        .style(neumorphic::filled_button(p))
         .on_press(Message::TriggerReschedule),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
 
     let legend = row![
-        legend_pill("Tarefa / TCC", BlockKind::Task, p),
-        legend_pill("Hábito / Academia", BlockKind::Habit, p),
-        legend_pill("Aula", BlockKind::Class, p),
-        legend_pill("Trabalho", BlockKind::Work, p),
-        legend_pill("Pessoal", BlockKind::Personal, p),
+        legend_dot("Tarefa", p.primary, p),
+        legend_dot("Hábito", p.secondary, p),
+        legend_dot("Aula", p.tertiary, p),
+        legend_dot("Trabalho", p.outline, p),
     ]
-    .spacing(8)
+    .spacing(18)
     .align_y(Alignment::Center);
 
     let mut days_row = row![].spacing(10).width(Length::Fill);
@@ -75,45 +92,59 @@ pub fn view<'a>(app: &'a RoutineApp, p: Palette) -> Element<'a, Message> {
                     .iter()
                     .filter(|b| {
                         let d = b.start_at.with_timezone(&Local).date_naive();
-                        d == day_date
-                            && (app.show_sleep_in_week || b.kind != BlockKind::Sleep)
+                        d == day_date && (app.show_sleep_in_week || b.kind != BlockKind::Sleep)
                     })
                     .collect()
             })
             .unwrap_or_default();
         day_blocks.sort_by_key(|b| b.start_at);
 
-        let day_title = format!("{} {}", weekday_short_pt(wd_idx), day_date.format("%d/%m"));
+        let day_num_badge = container(
+            text(day_date.day().to_string())
+                .size(TypeScale::LABEL_LARGE)
+                .font(TypeScale::mono_semibold()),
+        )
+        .width(Length::Fixed(30.0))
+        .height(Length::Fixed(30.0))
+        .center_x(Length::Fixed(30.0))
+        .center_y(Length::Fixed(30.0))
+        .style(if is_today {
+            neumorphic::pill_badge(p.primary, p.on_primary)
+        } else {
+            neumorphic::pill_badge(iced::Color::TRANSPARENT, p.on_surface)
+        });
+
         let mut day_col = column![
-            row![
-                text(day_title)
-                    .size(TypeScale::TITLE_SMALL)
-                    .font(TypeScale::bold_font())
-                    .color(if is_today { p.primary } else { p.on_surface }),
-                Space::new().width(Length::Fill),
-                text(format!("{}", day_blocks.len()))
+            column![
+                text(weekday_short_pt(wd_idx))
                     .size(TypeScale::LABEL_SMALL)
-                    .font(TypeScale::mono_font())
-                    .color(p.on_surface_variant),
+                    .font(TypeScale::sans_medium())
+                    .color(if is_today {
+                        p.primary
+                    } else {
+                        p.on_surface_variant
+                    }),
+                day_num_badge,
             ]
-            .align_y(Alignment::Center),
+            .spacing(4)
+            .align_x(Alignment::Center)
+            .width(Length::Fill),
+            container(Space::new().height(1))
+                .width(Length::Fill)
+                .style(neumorphic::hairline_divider(p)),
         ]
-        .spacing(8)
+        .spacing(10)
         .width(Length::Fill);
 
         if day_blocks.is_empty() {
             day_col = day_col.push(
                 container(
                     text("Livre")
-                        .size(TypeScale::BODY_SMALL)
+                        .size(TypeScale::LABEL_SMALL)
                         .color(p.on_surface_variant),
                 )
-                .padding(12)
-                .width(Length::Fill)
-                .style(neumorphic::neu_inset(
-                    p,
-                    Radius::optical_inner(Radius::LG_INCREASED, 10.0),
-                )),
+                .padding([16, 8])
+                .center_x(Length::Fill),
             );
         } else {
             for blk in day_blocks {
@@ -121,91 +152,106 @@ pub fn view<'a>(app: &'a RoutineApp, p: Palette) -> Element<'a, Message> {
             }
         }
 
-        let card = if is_today {
+        let col_card = if is_today {
             container(day_col)
-                .padding(10)
+                .padding([14, 10])
                 .width(Length::FillPortion(1))
-                .style(neumorphic::neu_card_high(p))
+                .style(neumorphic::neu_surface(p, Radius::LG_INCREASED))
         } else {
             container(day_col)
-                .padding(10)
+                .padding([14, 10])
                 .width(Length::FillPortion(1))
-                .style(neumorphic::neu_card(p))
+                .style(neumorphic::tonal_card(p, Radius::LG_INCREASED))
         };
 
-        days_row = days_row.push(card);
+        days_row = days_row.push(col_card);
     }
 
     let content = column![header, legend, days_row]
-        .spacing(16)
+        .spacing(18)
         .width(Length::Fill);
 
     scrollable(content.padding(iced::Padding {
         top: 0.0,
-        right: 6.0,
-        bottom: 20.0,
+        right: 8.0,
+        bottom: 24.0,
         left: 0.0,
     }))
-        .height(Length::Fill)
-        .width(Length::Fill)
-        .into()
+    .height(Length::Fill)
+    .width(Length::Fill)
+    .into()
 }
 
 fn view_week_block<'a>(blk: &'a TimeBlock, p: Palette) -> Element<'a, Message> {
-    let (bg, fg, accent) = block_colors(blk.kind, p);
+    let (bg, fg, _) = block_colors(blk.kind, p);
     let inner_radius = Radius::optical_inner(Radius::LG_INCREASED, 10.0);
-    let range = RoutineApp::format_local_range(blk.start_at, blk.end_at);
+    let range = blk.start_at.with_timezone(&Local).format("%H:%M").to_string();
 
-    let mut meta = block_kind_label(blk.kind).to_string();
-    if blk.is_skipped {
-        meta.push_str(" • FALTA");
-    } else if blk.is_locked && blk.kind == BlockKind::Class {
-        meta.push_str(" • PROVA");
-    } else if blk.status == BlockStatus::Completed {
-        meta.push_str(" • OK");
-    }
-
-    let mut inner = column![
+    let mut top = row![
         text(range)
             .size(TypeScale::LABEL_SMALL)
-            .font(TypeScale::mono_font())
+            .font(TypeScale::mono_semibold())
             .color(fg),
-        text(blk.title.as_str())
-            .size(TypeScale::BODY_SMALL)
-            .font(TypeScale::bold_font())
-            .color(fg),
-        text(meta)
-            .size(TypeScale::LABEL_SMALL)
-            .color(fg),
+        Space::new().width(Length::Fill),
     ]
-    .spacing(3)
-    .width(Length::Fill);
+    .align_y(Alignment::Center);
 
     if blk.kind == BlockKind::Class && !blk.is_skipped {
-        let lock_text = if blk.is_locked { "Destravar" } else { "Travar Prova" };
-        inner = inner.push(
-            button(text(lock_text).size(TypeScale::LABEL_SMALL))
-                .padding([3, 8])
-                .style(neumorphic::tonal_button(p))
+        let icon_kind = if blk.is_locked {
+            IconKind::Lock
+        } else {
+            IconKind::Unlock
+        };
+        top = top.push(
+            button(icon(icon_kind, 13.0, fg))
+                .padding(3)
+                .style(neumorphic::icon_button(p, Some(fg)))
                 .on_press(Message::ToggleBlockLock(blk.id, !blk.is_locked)),
         );
+    } else if blk.status == BlockStatus::Completed {
+        top = top.push(icon(IconKind::Check, 13.0, fg));
     }
 
-    container(inner)
-        .padding([8, 10])
-        .width(Length::Fill)
-        .style(neumorphic::block_tile(bg, fg, accent, inner_radius))
-        .into()
+    let card_bg = if blk.is_skipped {
+        p.surface_container_lowest
+    } else {
+        bg
+    };
+
+    container(
+        column![
+            top,
+            text(blk.title.as_str())
+                .size(TypeScale::BODY_SMALL)
+                .font(TypeScale::sans_medium())
+                .color(if blk.is_skipped {
+                    p.on_surface_variant
+                } else {
+                    fg
+                }),
+        ]
+        .spacing(4)
+        .width(Length::Fill),
+    )
+    .padding([9, 10])
+    .width(Length::Fill)
+    .style(neumorphic::block_surface(card_bg, fg, inner_radius))
+    .into()
 }
 
-fn legend_pill<'a>(label: &'static str, kind: BlockKind, p: Palette) -> Element<'a, Message> {
-    let (bg, fg, _) = block_colors(kind, p);
-    container(
+fn legend_dot<'a>(
+    label: &'static str,
+    dot_color: iced::Color,
+    p: Palette,
+) -> Element<'a, Message> {
+    row![
+        container(Space::new().width(8).height(8))
+            .style(neumorphic::pill_badge(dot_color, dot_color)),
         text(label)
-            .size(TypeScale::LABEL_SMALL)
-            .font(TypeScale::bold_font()),
-    )
-    .padding([4, 10])
-    .style(neumorphic::pill_badge(bg, fg))
+            .size(TypeScale::LABEL_MEDIUM)
+            .color(p.on_surface_variant),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
     .into()
 }
