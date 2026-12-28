@@ -394,6 +394,36 @@ impl PersonalAgent {
             })
             .collect();
 
+        let upcoming_blocks_summary: Vec<String> = {
+            let today = local_now.date_naive();
+            let end_day = today + Duration::days(6);
+            overview
+                .blocks
+                .iter()
+                .filter(|b| {
+                    if b.is_skipped || b.kind == BlockKind::Sleep {
+                        return false;
+                    }
+                    let d = b.start_at.with_timezone(&offset).date_naive();
+                    d >= today && d <= end_day
+                })
+                .take(40)
+                .map(|b| {
+                    let ls = b.start_at.with_timezone(&offset);
+                    let le = b.end_at.with_timezone(&offset);
+                    format!(
+                        "- {} {} {}–{} | {} [{}]",
+                        weekday_short_pt(ls.weekday().num_days_from_monday() as u8),
+                        ls.format("%d/%m"),
+                        ls.format("%H:%M"),
+                        le.format("%H:%M"),
+                        b.title,
+                        b.kind.as_str()
+                    )
+                })
+                .collect()
+        };
+
         let proposals_summary: Vec<String> = overview
             .pending_proposals
             .iter()
@@ -441,6 +471,9 @@ Disciplinas e saldo de faltas:
 Tarefas abertas:
 {}
 
+Agenda real agendada nos próximos 7 dias (fonte de verdade exibida no app desktop/mobile):
+{}
+
 Propostas pendentes de aprovação:
 {}"#,
             local_now.format("%Y-%m-%d %H:%M (%A)"),
@@ -450,6 +483,7 @@ Propostas pendentes de aprovação:
             join_or_none(&habits_summary),
             join_or_none(&courses_summary),
             join_or_none(&tasks_summary),
+            join_or_none(&upcoming_blocks_summary),
             join_or_none(&proposals_summary),
         ))
     }
@@ -618,12 +652,21 @@ Propostas pendentes de aprovação:
                 Ok((json!({ "habit": habit }), None))
             }
             "upsert_fixed_routine" => {
-                let id = args["id"]
-                    .as_str()
-                    .and_then(|s| Uuid::parse_str(s).ok())
-                    .unwrap_or_else(Uuid::new_v4);
                 let name = args["name"].as_str().unwrap_or("Trabalho").to_string();
                 let kind = FixedRoutineKind::from_str(args["kind"].as_str().unwrap_or("work"));
+                let explicit_id = args["id"].as_str().and_then(|s| Uuid::parse_str(s).ok());
+                // Deduplicate by case-insensitive name when LLM omits `id` while editing an existing routine
+                let id = if let Some(eid) = explicit_id {
+                    eid
+                } else {
+                    let existing = self.service.db.list_fixed_routines().await?;
+                    let needle = name.trim().to_lowercase();
+                    existing
+                        .into_iter()
+                        .find(|r| r.name.trim().to_lowercase() == needle)
+                        .map(|r| r.id)
+                        .unwrap_or_else(Uuid::new_v4)
+                };
                 let weekdays = parse_weekdays_arg(&args["weekdays"]);
                 let start_minute = parse_hhmm(args["start_hhmm"].as_str().unwrap_or("09:00"))
                     .unwrap_or(9 * 60);
@@ -640,12 +683,29 @@ Propostas pendentes de aprovação:
                     active: true,
                 };
                 self.service.db.upsert_fixed_routine(&routine).await?;
-                Ok((json!({ "fixed_routine": routine }), None))
+                let (cs, proposal, out) = self.service.reschedule(source, 14).await?;
+                Ok((
+                    json!({
+                        "fixed_routine": routine,
+                        "changeset_id": cs.id,
+                        "summary_pt": out.summary_pt,
+                        "pending_proposal": proposal
+                    }),
+                    Some(cs.id),
+                ))
             }
             "delete_fixed_routine" => {
                 let routine_id = parse_uuid_arg(args, "routine_id")?;
                 let deleted = self.service.db.delete_fixed_routine(routine_id).await?;
-                Ok((json!({ "deleted": deleted }), None))
+                let (cs, _, out) = self.service.reschedule(source, 14).await?;
+                Ok((
+                    json!({
+                        "deleted": deleted,
+                        "changeset_id": cs.id,
+                        "summary_pt": out.summary_pt
+                    }),
+                    Some(cs.id),
+                ))
             }
             "lock_class_block" => {
                 let block_id = parse_uuid_arg(args, "block_id")?;

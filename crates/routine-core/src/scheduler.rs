@@ -342,10 +342,10 @@ pub fn schedule_horizon(input: SchedulerInput) -> SchedulerOutput {
     let local_start_date = now.with_timezone(&offset).date_naive();
     let local_end_date = horizon_end.with_timezone(&offset).date_naive();
 
-    // 1. Preserve immutable/historical/completed/in-progress/skipped/exam blocks.
-    // Drop future planned Task/Habit blocks AND future planned FixedRoutine blocks so
-    // editing/deleting a fixed routine (e.g., lunch or work weekdays) removes stale ghosts
-    // and re-materializes cleanly from `input.fixed_routines`.
+    // 1. Preserve immutable/historical/completed/in-progress/skipped/locked-exam blocks.
+    // Drop future planned Task/Habit blocks, future planned FixedRoutine blocks, and future
+    // unlocked planned Class blocks so editing/deleting routines or courses immediately
+    // removes stale ghosts and re-materializes cleanly from current definitions.
     let mut final_blocks: Vec<TimeBlock> = input
         .existing_blocks
         .iter()
@@ -361,7 +361,13 @@ pub fn schedule_horizon(input: SchedulerInput) -> SchedulerOutput {
                 && b.status == BlockStatus::Planned
                 && !b.is_skipped
                 && b.start_at >= now;
-            !is_flexible_planned && !is_routine_planned
+            let is_unlocked_class_planned = b.kind == BlockKind::Class
+                && b.ref_id.is_some()
+                && b.status == BlockStatus::Planned
+                && !b.is_locked
+                && !b.is_skipped
+                && b.start_at >= now;
+            !is_flexible_planned && !is_routine_planned && !is_unlocked_class_planned
         })
         .cloned()
         .collect();
