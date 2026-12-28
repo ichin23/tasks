@@ -6,14 +6,13 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock* ./
 COPY crates/routine-core/Cargo.toml crates/routine-core/Cargo.toml
 COPY crates/routine-server/Cargo.toml crates/routine-server/Cargo.toml
-COPY crates/routine-desktop/Cargo.toml crates/routine-desktop/Cargo.toml
 
-# Pre-build dependencies for caching (routine-desktop kept as stub so server image stays headless)
-RUN mkdir -p crates/routine-core/src crates/routine-server/src crates/routine-desktop/src && \
+# Strip desktop crate from workspace inside Docker so GUI dependencies are never fetched or built
+RUN sed -i '/"crates\/routine-desktop"/d' Cargo.toml && \
+    mkdir -p crates/routine-core/src crates/routine-server/src && \
     echo "pub fn _stub() {}" > crates/routine-core/src/lib.rs && \
     echo "pub fn _stub() {}" > crates/routine-server/src/lib.rs && \
     echo "fn main() {}" > crates/routine-server/src/main.rs && \
-    echo "fn main() {}" > crates/routine-desktop/src/main.rs && \
     cargo build --release -p routine-server && \
     rm -rf crates/routine-core/src crates/routine-server/src
 

@@ -1,0 +1,7 @@
+.git
+target
+crates/routine-desktop
+mobile-kmp
+data
+waha-sessions
+.env
