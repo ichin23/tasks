@@ -30,6 +30,9 @@ services:
       - WAHA_API_KEY=${WAHA_API_KEY:-change-me-waha-secret}
       - WAHA_DASHBOARD_USERNAME=${WAHA_DASHBOARD_USERNAME:-admin}
       - WAHA_DASHBOARD_PASSWORD=${WAHA_DASHBOARD_PASSWORD:-change-me-waha-dashboard-password}
+      - WHATSAPP_ALLOWED_CHAT_IDS=${WHATSAPP_ALLOWED_CHAT_IDS:-}
+      # Default chat ID where proactive reminders / daily briefings are sent
+      - WHATSAPP_PRIMARY_CHAT_ID=${WHATSAPP_PRIMARY_CHAT_ID:-}
       - WHATSAPP_HOOK_URL=http://routine-server:8080/webhooks/waha
       - WHATSAPP_HOOK_EVENTS=message,session.status
       - WHATSAPP_HOOK_CUSTOM_HEADERS=X-Webhook-Secret:${WAHA_WEBHOOK_SECRET:-change-me-webhook-secret}
