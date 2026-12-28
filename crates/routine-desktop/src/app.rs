@@ -24,6 +24,8 @@ use crate::theme::{Palette, TypeScale};
 use crate::views;
 use crate::widgets::icons::{IconKind, icon, icon_styled};
 
+pub const CHAT_SCROLL_ID: &str = "agent-chat-feed";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavSection {
     Today,
@@ -385,6 +387,7 @@ impl RoutineApp {
             Message::ChatHistoryLoaded(res) => {
                 if let Ok(msgs) = res {
                     self.chat_messages = msgs;
+                    return scroll_chat_to_bottom();
                 }
                 Task::none()
             }
@@ -423,6 +426,7 @@ impl RoutineApp {
                             created_at: Utc::now(),
                         });
                         Task::batch([
+                            scroll_chat_to_bottom(),
                             fetch_overview_task(self.client.clone()),
                             fetch_history_task(self.client.clone()),
                         ])
@@ -436,7 +440,7 @@ impl RoutineApp {
                             content: format!("Erro ao falar com o agente: {err}"),
                             created_at: Utc::now(),
                         });
-                        Task::none()
+                        scroll_chat_to_bottom()
                     }
                 }
             }
@@ -1500,13 +1504,16 @@ impl RoutineApp {
                 content: "Modo demonstração ativo — conecte ao servidor em Ajustes para executar comandos reais.".to_string(),
                 created_at: Utc::now(),
             });
-            return Task::none();
+            return scroll_chat_to_bottom();
         }
         let client = self.client.clone();
-        Task::perform(
-            async move { client.send_chat(msg).await.map_err(|e| e.to_string()) },
-            Message::ChatReplied,
-        )
+        Task::batch([
+            scroll_chat_to_bottom(),
+            Task::perform(
+                async move { client.send_chat(msg).await.map_err(|e| e.to_string()) },
+                Message::ChatReplied,
+            ),
+        ])
     }
 
     /// Returns the currently active block or the next upcoming planned block.
@@ -1533,6 +1540,10 @@ impl RoutineApp {
         let e = end.with_timezone(&Local);
         format!("{} – {}", s.format("%H:%M"), e.format("%H:%M"))
     }
+}
+
+fn scroll_chat_to_bottom() -> Task<Message> {
+    iced::widget::operation::snap_to_end(CHAT_SCROLL_ID)
 }
 
 fn fetch_overview_task(client: RoutineClient) -> Task<Message> {

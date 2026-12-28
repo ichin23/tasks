@@ -170,6 +170,8 @@ pub fn view<'a>(app: &'a RoutineApp, p: Palette, width: f32) -> Element<'a, Mess
                 bottom: 8.0,
                 left: 0.0,
             }))
+            .id(crate::app::CHAT_SCROLL_ID)
+            .anchor_bottom()
             .height(Length::Fill)
             .width(Length::Fill),
             composer,
