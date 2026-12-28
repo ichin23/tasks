@@ -540,6 +540,12 @@ fun TimelineBlockRow(
                         style = MaterialTheme.typography.labelSmall,
                         color = ext.success,
                     )
+                } else if (block.isLocked && block.kind != BlockKind.WORK && block.kind != BlockKind.SLEEP) {
+                    Text(
+                        text = if (block.kind == BlockKind.CLASS) "Obrigatória" else "Fixo",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.tertiary,
+                    )
                 }
             }
             Text(
@@ -553,11 +559,11 @@ fun TimelineBlockRow(
             )
         }
 
-        if (block.kind == BlockKind.CLASS) {
+        if (block.kind == BlockKind.CLASS || block.kind == BlockKind.TASK || block.kind == BlockKind.PERSONAL) {
             IconButton(onClick = onToggleLock) {
                 Icon(
                     imageVector = RoutineIcons.lock(block.isLocked),
-                    contentDescription = if (block.isLocked) "Destravar aula" else "Travar aula (prova/obrigatória)",
+                    contentDescription = if (block.isLocked) "Destravar horário" else "Travar horário fixo",
                     tint = if (block.isLocked) cs.tertiary else cs.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
                 )

@@ -260,10 +260,14 @@ fn try_place_habit_session(
 fn schedule_single_task(
     task: &Task,
     project: &Project,
+    remaining_to_schedule: u32,
     earliest_start: DateTime<Utc>,
     gaps: &mut Vec<FreeGap>,
 ) -> (Vec<TimeBlock>, u32, DateTime<Utc>) {
-    let mut remaining = task.remaining_minutes;
+    let mut remaining = remaining_to_schedule;
+    if remaining == 0 {
+        return (Vec::new(), 0, earliest_start);
+    }
     let min_chunk = task.min_chunk_minutes.max(15).min(remaining.max(15));
     let max_chunk = task.max_chunk_minutes.max(min_chunk);
     let effective_deadline = task.deadline_at.or(project.deadline_at);
@@ -497,6 +501,29 @@ pub fn schedule_horizon(input: SchedulerInput) -> SchedulerOutput {
         }
     }
 
+    // Track already-locked (pinned) planned/in-progress Task blocks so we never duplicate
+    // or move a task that the user explicitly pinned to a fixed date/time.
+    let mut locked_task_minutes: HashMap<Uuid, u32> = HashMap::new();
+    let mut locked_task_last_end: HashMap<Uuid, DateTime<Utc>> = HashMap::new();
+    for b in &final_blocks {
+        if b.kind == BlockKind::Task
+            && b.is_locked
+            && !b.is_skipped
+            && matches!(b.status, BlockStatus::Planned | BlockStatus::InProgress)
+            && let Some(tid) = b.ref_id
+        {
+            *locked_task_minutes.entry(tid).or_insert(0) += b.duration_minutes().max(0) as u32;
+            locked_task_last_end
+                .entry(tid)
+                .and_modify(|e| {
+                    if b.end_at > *e {
+                        *e = b.end_at;
+                    }
+                })
+                .or_insert(b.end_at);
+        }
+    }
+
     // 4. Prepare active tasks + priority scores + dependency unlock counts
     let project_map: HashMap<Uuid, &Project> = input
         .projects
@@ -505,14 +532,27 @@ pub fn schedule_horizon(input: SchedulerInput) -> SchedulerOutput {
         .map(|p| (p.id, p))
         .collect();
 
+    let mut effective_remaining_map: HashMap<Uuid, u32> = HashMap::new();
+    let mut fully_locked_task_ids: HashSet<Uuid> = HashSet::new();
+    for t in &input.tasks {
+        if matches!(t.status, TaskStatus::Todo | TaskStatus::InProgress)
+            && t.remaining_minutes > 0
+            && project_map.contains_key(&t.project_id)
+        {
+            let pinned = *locked_task_minutes.get(&t.id).unwrap_or(&0);
+            let rem = t.remaining_minutes.saturating_sub(pinned);
+            if rem == 0 {
+                fully_locked_task_ids.insert(t.id);
+            } else {
+                effective_remaining_map.insert(t.id, rem);
+            }
+        }
+    }
+
     let active_tasks: Vec<&Task> = input
         .tasks
         .iter()
-        .filter(|t| {
-            matches!(t.status, TaskStatus::Todo | TaskStatus::InProgress)
-                && t.remaining_minutes > 0
-                && project_map.contains_key(&t.project_id)
-        })
+        .filter(|t| effective_remaining_map.contains_key(&t.id))
         .collect();
 
     let mut unlock_counts: HashMap<Uuid, usize> = HashMap::new();
@@ -580,11 +620,11 @@ pub fn schedule_horizon(input: SchedulerInput) -> SchedulerOutput {
     let week_days_map: HashMap<(i32, u32), Vec<NaiveDate>> = sorted_weeks.into_iter().collect();
 
     // Track task finish timestamps so dependents start strictly after prerequisites
-    let mut task_finish_at: HashMap<Uuid, DateTime<Utc>> = HashMap::new();
+    let mut task_finish_at: HashMap<Uuid, DateTime<Utc>> = locked_task_last_end;
     let mut scheduled_task_ids: HashSet<Uuid> = input
         .tasks
         .iter()
-        .filter(|t| t.status == TaskStatus::Done)
+        .filter(|t| t.status == TaskStatus::Done || fully_locked_task_ids.contains(&t.id))
         .map(|t| t.id)
         .collect();
 
@@ -624,8 +664,11 @@ pub fn schedule_horizon(input: SchedulerInput) -> SchedulerOutput {
                         .unwrap_or(now)
                         .max(now);
                     let proj = project_map[&task.project_id];
+                    let rem_to_schedule = *effective_remaining_map
+                        .get(&task.id)
+                        .unwrap_or(&task.remaining_minutes);
                     let (placed, unscheduled, finish_at) =
-                        schedule_single_task(task, proj, earliest, &mut gaps);
+                        schedule_single_task(task, proj, rem_to_schedule, earliest, &mut gaps);
                     final_blocks.extend(placed);
                     task_finish_at.insert(task.id, finish_at);
                     scheduled_task_ids.insert(task.id);
@@ -666,8 +709,11 @@ pub fn schedule_horizon(input: SchedulerInput) -> SchedulerOutput {
                     .unwrap_or(now)
                     .max(now);
                 let proj = project_map[&task.project_id];
+                let rem_to_schedule = *effective_remaining_map
+                    .get(&task.id)
+                    .unwrap_or(&task.remaining_minutes);
                 let (placed, unscheduled, finish_at) =
-                    schedule_single_task(task, proj, earliest, &mut gaps);
+                    schedule_single_task(task, proj, rem_to_schedule, earliest, &mut gaps);
                 final_blocks.extend(placed);
                 task_finish_at.insert(task.id, finish_at);
                 scheduled_task_ids.insert(task.id);
@@ -1285,5 +1331,157 @@ mod tests {
                     && b.start_at.with_timezone(&offset).weekday() == chrono::Weekday::Mon),
             "Monday lunch must now be present"
         );
+    }
+
+    #[test]
+    fn fixed_locked_event_is_never_moved_and_blocks_flexible_tasks() {
+        // Now: Monday 09:00 BRT -> 12:00 UTC
+        let now = dt("2026-03-02T12:00:00Z");
+        // Fixed meeting tomorrow (Tuesday) 14:00–15:00 BRT -> 17:00–18:00 UTC
+        let meeting_start = dt("2026-03-03T17:00:00Z");
+        let meeting_end = dt("2026-03-03T18:00:00Z");
+        let meeting_id = Uuid::new_v4();
+
+        let meeting = TimeBlock {
+            id: meeting_id,
+            kind: BlockKind::Personal,
+            ref_id: None,
+            course_id: None,
+            title: "Reunião com orientador".into(),
+            start_at: meeting_start,
+            end_at: meeting_end,
+            is_locked: true,
+            is_skipped: false,
+            absence_weight: 0,
+            status: BlockStatus::Planned,
+        };
+
+        let proj = Project {
+            id: Uuid::new_v4(),
+            name: "TCC".into(),
+            description: "".into(),
+            priority: Priority::Critical,
+            color_token: "primary".into(),
+            deadline_at: Some(dt("2026-03-05T23:59:00Z")),
+            status: ProjectStatus::Active,
+            created_at: now,
+        };
+        let task = Task {
+            id: Uuid::new_v4(),
+            project_id: proj.id,
+            parent_task_id: None,
+            title: "Escrever capítulo 2".into(),
+            notes: "".into(),
+            estimated_minutes: 360,
+            actual_minutes: 0,
+            remaining_minutes: 360,
+            deadline_at: Some(dt("2026-03-05T23:59:00Z")),
+            priority_override: None,
+            min_chunk_minutes: 60,
+            max_chunk_minutes: 120,
+            status: TaskStatus::Todo,
+            depends_on: vec![],
+            created_at: now,
+        };
+
+        let out = schedule_horizon(SchedulerInput {
+            now,
+            tz_offset_minutes: -180,
+            horizon_days: 5,
+            projects: vec![proj],
+            tasks: vec![task],
+            habits: vec![],
+            courses: vec![],
+            course_sessions: vec![],
+            fixed_routines: vec![],
+            existing_blocks: vec![meeting],
+        });
+
+        let kept = out
+            .blocks
+            .iter()
+            .find(|b| b.id == meeting_id)
+            .expect("fixed locked meeting must remain in schedule");
+        assert_eq!(kept.start_at, meeting_start);
+        assert_eq!(kept.end_at, meeting_end);
+        assert!(kept.is_locked);
+
+        for b in out.blocks.iter().filter(|b| b.id != meeting_id) {
+            assert!(
+                b.end_at <= meeting_start || b.start_at >= meeting_end,
+                "no flexible task may overlap fixed meeting: {:?}",
+                b
+            );
+        }
+    }
+
+    #[test]
+    fn locked_task_block_is_preserved_without_duplicating_minutes() {
+        let now = dt("2026-03-02T12:00:00Z"); // Monday 09:00 BRT
+        let pinned_start = dt("2026-03-03T18:00:00Z"); // Tuesday 15:00 BRT
+        let pinned_end = dt("2026-03-03T19:00:00Z"); // Tuesday 16:00 BRT
+
+        let proj = Project {
+            id: Uuid::new_v4(),
+            name: "TCC".into(),
+            description: "".into(),
+            priority: Priority::High,
+            color_token: "primary".into(),
+            deadline_at: Some(dt("2026-03-06T23:59:00Z")),
+            status: ProjectStatus::Active,
+            created_at: now,
+        };
+        let task = Task {
+            id: Uuid::new_v4(),
+            project_id: proj.id,
+            parent_task_id: None,
+            title: "Reunião semanal TCC".into(),
+            notes: "".into(),
+            estimated_minutes: 60,
+            actual_minutes: 0,
+            remaining_minutes: 60,
+            deadline_at: Some(dt("2026-03-04T00:00:00Z")),
+            priority_override: None,
+            min_chunk_minutes: 60,
+            max_chunk_minutes: 60,
+            status: TaskStatus::Todo,
+            depends_on: vec![],
+            created_at: now,
+        };
+        let pinned_block = TimeBlock {
+            id: Uuid::new_v4(),
+            kind: BlockKind::Task,
+            ref_id: Some(task.id),
+            course_id: None,
+            title: "[TCC] Reunião semanal TCC".into(),
+            start_at: pinned_start,
+            end_at: pinned_end,
+            is_locked: true,
+            is_skipped: false,
+            absence_weight: 0,
+            status: BlockStatus::Planned,
+        };
+
+        let out = schedule_horizon(SchedulerInput {
+            now,
+            tz_offset_minutes: -180,
+            horizon_days: 5,
+            projects: vec![proj],
+            tasks: vec![task.clone()],
+            habits: vec![],
+            courses: vec![],
+            course_sessions: vec![],
+            fixed_routines: vec![],
+            existing_blocks: vec![pinned_block.clone()],
+        });
+
+        let task_blocks: Vec<&TimeBlock> = out
+            .blocks
+            .iter()
+            .filter(|b| b.ref_id == Some(task.id))
+            .collect();
+        assert_eq!(task_blocks.len(), 1, "pinned task must not be duplicated into an earlier slot");
+        assert_eq!(task_blocks[0].start_at, pinned_start);
+        assert_eq!(task_blocks[0].end_at, pinned_end);
     }
 }

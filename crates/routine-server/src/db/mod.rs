@@ -220,6 +220,20 @@ impl Database {
         Ok(Some(task))
     }
 
+    pub async fn delete_task(&self, task_id: Uuid) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM time_blocks WHERE ref_id = ? AND kind = 'task' AND status = 'planned'")
+            .bind(task_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        let res = sqlx::query("DELETE FROM tasks WHERE id = ?")
+            .bind(task_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     // ---------------- Recurring Habits ----------------
 
     pub async fn upsert_habit(&self, h: &RecurringHabit) -> Result<()> {
@@ -619,6 +633,21 @@ impl Database {
             });
         }
         Ok(out)
+    }
+
+    pub async fn insert_time_block(&self, b: &TimeBlock) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        insert_block_tx(&mut tx, b).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn delete_time_block(&self, block_id: Uuid) -> Result<bool> {
+        let res = sqlx::query("DELETE FROM time_blocks WHERE id = ?")
+            .bind(block_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
     }
 
     pub async fn set_block_locked(&self, block_id: Uuid, is_locked: bool) -> Result<bool> {

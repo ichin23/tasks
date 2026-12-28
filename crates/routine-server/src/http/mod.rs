@@ -7,17 +7,17 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
-use chrono::Utc;
+use chrono::{Duration as ChronoDuration, FixedOffset, NaiveDate, NaiveTime, TimeZone, Utc};
 use futures_util::Stream;
 use routine_core::api::{
     ChatRequest, CreateProjectRequest, CreateTaskRequest, UpsertFixedRoutineRequest,
     UpsertHabitRequest,
 };
 use routine_core::{
-    BlockStatus, FixedRoutine, ParsedTimetable, Priority, Project, ProjectStatus, RecurringHabit,
-    Task, TaskStatus, parse_hhmm,
+    BlockKind, BlockStatus, FixedRoutine, ParsedTimetable, Priority, Project, ProjectStatus,
+    RecurringHabit, Task, TaskStatus, TimeBlock, parse_hhmm,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -52,9 +52,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects", post(post_project))
         .route("/projects/{id}/priority", patch(patch_project_priority))
         .route("/tasks", post(post_task))
+        .route("/tasks/{id}", delete(delete_task_route))
         .route("/tasks/{id}/progress", post(post_task_progress))
         .route("/habits", post(post_habit))
         .route("/routines", post(post_fixed_routine))
+        .route("/blocks/fixed", post(post_fixed_event))
+        .route("/blocks/{id}", delete(delete_block_route))
         .route("/blocks/{id}/lock", patch(patch_block_lock))
         .route("/blocks/{id}/status", patch(patch_block_status))
         .route("/schedule/import-pdf", post(post_import_pdf))
@@ -356,6 +359,108 @@ async fn patch_block_status(
 ) -> Result<Json<Value>, ApiError> {
     let updated = state.service.db.set_block_status(id, req.status).await?;
     Ok(Json(json!({ "updated": updated })))
+}
+
+#[derive(Deserialize)]
+struct FixedEventBody {
+    title: String,
+    date_local: String,
+    start_hhmm: String,
+    end_hhmm: String,
+    #[serde(default)]
+    kind: Option<String>,
+    task_id: Option<Uuid>,
+}
+
+async fn post_fixed_event(
+    State(state): State<AppState>,
+    Json(req): Json<FixedEventBody>,
+) -> Result<Json<Value>, ApiError> {
+    let date = NaiveDate::parse_from_str(req.date_local.trim(), "%Y-%m-%d")
+        .map_err(|_| ApiError::BadRequest("date_local inválido (use YYYY-MM-DD)".into()))?;
+    let start_min = parse_hhmm(&req.start_hhmm)
+        .ok_or_else(|| ApiError::BadRequest("start_hhmm inválido".into()))?;
+    let end_min = parse_hhmm(&req.end_hhmm)
+        .ok_or_else(|| ApiError::BadRequest("end_hhmm inválido".into()))?;
+
+    let offset = FixedOffset::east_opt(state.service.config.local_tz_offset_minutes * 60)
+        .unwrap_or_else(|| FixedOffset::east_opt(-180 * 60).unwrap());
+    let start_time = NaiveTime::from_hms_opt((start_min / 60) as u32, (start_min % 60) as u32, 0)
+        .ok_or_else(|| ApiError::BadRequest("horário inicial inválido".into()))?;
+    let end_date = if end_min > start_min {
+        date
+    } else {
+        date + ChronoDuration::days(1)
+    };
+    let end_time =
+        NaiveTime::from_hms_opt(((end_min % 1440) / 60) as u32, (end_min % 60) as u32, 0)
+            .ok_or_else(|| ApiError::BadRequest("horário final inválido".into()))?;
+
+    let start_utc = offset
+        .from_local_datetime(&date.and_time(start_time))
+        .single()
+        .ok_or_else(|| ApiError::BadRequest("data/hora inicial inválida".into()))?
+        .with_timezone(&Utc);
+    let end_utc = offset
+        .from_local_datetime(&end_date.and_time(end_time))
+        .single()
+        .ok_or_else(|| ApiError::BadRequest("data/hora final inválida".into()))?
+        .with_timezone(&Utc);
+
+    let kind = match req.kind.as_deref().unwrap_or("personal") {
+        "work" => BlockKind::Work,
+        "task" => BlockKind::Task,
+        "class" => BlockKind::Class,
+        _ => BlockKind::Personal,
+    };
+
+    let block = TimeBlock {
+        id: Uuid::new_v4(),
+        kind,
+        ref_id: req.task_id,
+        course_id: None,
+        title: req.title.trim().to_string(),
+        start_at: start_utc,
+        end_at: end_utc,
+        is_locked: true,
+        is_skipped: false,
+        absence_weight: 0,
+        status: BlockStatus::Planned,
+    };
+    state.service.db.insert_time_block(&block).await?;
+    let (cs, proposal, out) = state.service.reschedule("manual", 14).await?;
+    Ok(Json(json!({
+        "block": block,
+        "changeset_id": cs.id,
+        "summary_pt": out.summary_pt,
+        "pending_proposal": proposal
+    })))
+}
+
+async fn delete_block_route(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let deleted = state.service.db.delete_time_block(id).await?;
+    let (cs, _, out) = state.service.reschedule("manual", 14).await?;
+    Ok(Json(json!({
+        "deleted": deleted,
+        "changeset_id": cs.id,
+        "summary_pt": out.summary_pt
+    })))
+}
+
+async fn delete_task_route(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let deleted = state.service.db.delete_task(id).await?;
+    let (cs, _, out) = state.service.reschedule("manual", 14).await?;
+    Ok(Json(json!({
+        "deleted": deleted,
+        "changeset_id": cs.id,
+        "summary_pt": out.summary_pt
+    })))
 }
 
 async fn post_import_pdf(

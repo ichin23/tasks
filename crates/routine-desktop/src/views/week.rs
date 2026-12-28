@@ -234,7 +234,7 @@ fn view_week_block<'a>(blk: &'a TimeBlock, p: Palette) -> Element<'a, Message> {
     ]
     .align_y(Alignment::Center);
 
-    if blk.kind == BlockKind::Class && !blk.is_skipped {
+    if matches!(blk.kind, BlockKind::Class | BlockKind::Task | BlockKind::Personal) && !blk.is_skipped {
         let icon_kind = if blk.is_locked {
             IconKind::Lock
         } else {

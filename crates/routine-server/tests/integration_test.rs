@@ -721,3 +721,89 @@ async fn mcp_endpoint_auth_initialize_list_and_call_tools_end_to_end() {
     assert_eq!(svc.db.list_courses().await.unwrap().len(), 1);
     assert_eq!(svc.db.list_courses().await.unwrap()[0].name, "Engenharia de Software");
 }
+
+#[tokio::test]
+async fn schedule_fixed_event_keeps_meeting_pinned_across_reschedules() {
+    let llm = Arc::new(MockLlm::new(vec![]));
+    let (app, svc, _messenger) = setup_test_app(llm).await;
+
+    // Pick tomorrow in local BRT (-03:00)
+    let offset = chrono::FixedOffset::east_opt(-180 * 60).unwrap();
+    let tomorrow = (Utc::now().with_timezone(&offset) + chrono::Duration::days(1)).date_naive();
+    let tomorrow_str = tomorrow.format("%Y-%m-%d").to_string();
+
+    // 1. Schedule a fixed meeting for tomorrow 14:00–15:00 via REST /api/v1/blocks/fixed
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/blocks/fixed")
+                .header("authorization", "Bearer test-secret-token")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "title": "Reunião com cliente",
+                        "date_local": tomorrow_str,
+                        "start_hhmm": "14:00",
+                        "end_hhmm": "15:00",
+                        "kind": "work"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let created = read_json(resp).await;
+    let meeting_id = Uuid::parse_str(created["block"]["id"].as_str().unwrap()).unwrap();
+
+    // 2. Add a critical flexible task and trigger a full reschedule
+    let proj = Project {
+        id: Uuid::new_v4(),
+        name: "TCC".into(),
+        description: "".into(),
+        priority: Priority::Critical,
+        color_token: "primary".into(),
+        deadline_at: Some(Utc::now() + chrono::Duration::days(3)),
+        status: ProjectStatus::Active,
+        created_at: Utc::now(),
+    };
+    svc.db.insert_project(&proj).await.unwrap();
+    svc.db
+        .insert_task(&Task {
+            id: Uuid::new_v4(),
+            project_id: proj.id,
+            parent_task_id: None,
+            title: "Revisar bibliografia".into(),
+            notes: "".into(),
+            estimated_minutes: 180,
+            actual_minutes: 0,
+            remaining_minutes: 180,
+            deadline_at: Some(Utc::now() + chrono::Duration::days(3)),
+            priority_override: None,
+            min_chunk_minutes: 30,
+            max_chunk_minutes: 120,
+            status: TaskStatus::Todo,
+            depends_on: vec![],
+            created_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+
+    svc.reschedule("test", 14).await.unwrap();
+
+    // 3. Meeting MUST still be at exact tomorrow 14:00–15:00 local time and locked
+    let blocks = svc.db.list_time_blocks().await.unwrap();
+    let meeting = blocks
+        .iter()
+        .find(|b| b.id == meeting_id)
+        .expect("fixed meeting must remain untouched after reschedule");
+    assert!(meeting.is_locked);
+    let start_local = meeting.start_at.with_timezone(&offset);
+    let end_local = meeting.end_at.with_timezone(&offset);
+    assert_eq!(start_local.date_naive(), tomorrow);
+    assert_eq!(start_local.format("%H:%M").to_string(), "14:00");
+    assert_eq!(end_local.format("%H:%M").to_string(), "15:00");
+}

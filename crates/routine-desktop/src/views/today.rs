@@ -399,11 +399,13 @@ fn view_timeline_row<'a>(
         meta_parts.push("Concluído".to_string());
     } else if blk.is_locked && blk.kind == BlockKind::Class {
         meta_parts.push("Prova / obrigatória".to_string());
+    } else if blk.is_locked && matches!(blk.kind, BlockKind::Task | BlockKind::Personal) {
+        meta_parts.push("Horário fixo".to_string());
     }
 
     let mut trailing = row![].spacing(4).align_y(Alignment::Center);
 
-    if blk.kind == BlockKind::Class && !blk.is_skipped {
+    if matches!(blk.kind, BlockKind::Class | BlockKind::Task | BlockKind::Personal) && !blk.is_skipped {
         let lock_icon = if blk.is_locked {
             IconKind::Lock
         } else {

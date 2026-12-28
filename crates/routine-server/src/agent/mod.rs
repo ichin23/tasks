@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use chrono::{DateTime, Datelike, Duration, FixedOffset, Utc};
+use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, NaiveTime, TimeZone, Utc};
 use routine_core::api::ChatResponse;
 use routine_core::{
-    BlockKind, CourseSession, FixedRoutine, FixedRoutineKind, ParsedTimetable, Priority, Project,
-    ProjectStatus, RecurringHabit, Task, TaskStatus, TimeWindow, format_hhmm, parse_hhmm,
+    BlockKind, BlockStatus, CourseSession, FixedRoutine, FixedRoutineKind, ParsedTimetable,
+    Priority, Project, ProjectStatus, RecurringHabit, Task, TaskStatus, TimeBlock, TimeWindow,
+    format_hhmm, parse_hhmm,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -411,14 +412,17 @@ impl PersonalAgent {
                 .map(|b| {
                     let ls = b.start_at.with_timezone(&offset);
                     let le = b.end_at.with_timezone(&offset);
+                    let lock_tag = if b.is_locked { " [FIXO]" } else { "" };
                     format!(
-                        "- {} {} {}–{} | {} [{}]",
+                        "- id={} | {} {} {}–{} | {} [{}]{}",
+                        b.id,
                         weekday_short_pt(ls.weekday().num_days_from_monday() as u8),
                         ls.format("%d/%m"),
                         ls.format("%H:%M"),
                         le.format("%H:%M"),
                         b.title,
-                        b.kind.as_str()
+                        b.kind.as_str(),
+                        lock_tag
                     )
                 })
                 .collect()
@@ -451,10 +455,14 @@ REGRAS DE AUTONOMIA E COMPORTAMENTO:
    0 = Segunda-feira, 1 = Terça-feira, 2 = Quarta-feira, 3 = Quinta-feira, 4 = Sexta-feira, 5 = Sábado, 6 = Domingo.
    Exemplo: Segunda a Sexta é SEMPRE [0, 1, 2, 3, 4] (NUNCA [1, 2, 3, 4, 5]). Domingo é 6 (NUNCA 0).
 3. NUNCA calcule dias da semana de cabeça nem exiba horários em UTC (`Z`). Use SEMPRE os campos `weekday_pt`, `date_local`, `start_local` e `end_local` retornados por `get_schedule_overview` e pelo bloco "Agenda real" abaixo.
-4. Quando o usuário pedir para dividir um projeto grande (ex: TCC), crie o projeto se não existir, quebre em etapas concretas com estimativas realistas em minutos e dependências lógicas usando `create_tasks_batch`, e chame `reschedule_horizon`.
-5. Para atividades recorrentes sem data de término (como academia, leitura, inglês), use `upsert_recurring_habit` (NÃO crie um projeto finito).
-6. Reajustes normais de tarefas e horários são aplicados automaticamente via `reschedule_horizon`. Sempre informe brevemente o que mudou e lembre que ele pode responder "desfazer" para reverter.
-7. NUNCA marque falta em aula sozinho. Se `reschedule_horizon` retornar uma proposta pendente de dispensa de aula (`class_skip`), apresente claramente as informações de saldo de faltas e peça confirmação ("sim" / "não").
+4. DISTINÇÃO CRÍTICA ENTRE COMPROMISSO FIXO E TAREFA FLEXÍVEL:
+   - Se o usuário marcar um compromisso com DATA E HORA ESPECÍFICAS que NÃO pode ser movido nem recalculado (ex.: reunião amanhã às 14h, consulta médica, entrevista, apresentação, prova, evento, ou "fazer X na quarta das 15h às 16h"), use OBRIGATORIAMENTE `schedule_fixed_event` (NUNCA `create_tasks_batch`!). `schedule_fixed_event` cria um bloco travado (`is_locked=true`) na data e horário exatos que o motor NUNCA move.
+   - Use `create_tasks_batch` APENAS para tarefas flexíveis que têm estimativa e prazo limite (`deadline_at`) e podem ser encaixadas automaticamente pelo motor nos melhores horários livres (ex.: etapas do TCC).
+   - Se uma reunião/evento tiver sido criado por engano como tarefa flexível, remova a tarefa com `delete_task` e recrie com `schedule_fixed_event`.
+5. Quando o usuário pedir para dividir um projeto grande (ex: TCC), crie o projeto se não existir, quebre em etapas concretas com estimativas realistas em minutos e dependências lógicas usando `create_tasks_batch`, e chame `reschedule_horizon`.
+6. Para atividades recorrentes sem data de término (como academia, leitura, inglês), use `upsert_recurring_habit` (NÃO crie um projeto finito).
+7. Reajustes normais de tarefas flexíveis são aplicados automaticamente via `reschedule_horizon` (sempre respeitando blocos fixos/travados). Informe brevemente o que mudou e lembre que ele pode responder "desfazer" para reverter.
+8. NUNCA marque falta em aula sozinho. Se `reschedule_horizon` retornar uma proposta pendente de dispensa de aula (`class_skip`), apresente claramente as informações de saldo de faltas e peça confirmação ("sim" / "não").
 
 ESTADO ATUAL:
 Rotinas fixas (trabalho, sono, refeições, compromissos fixos):
@@ -771,6 +779,122 @@ Propostas pendentes de aprovação:
                 let is_locked = args["is_locked"].as_bool().unwrap_or(true);
                 let ok = self.service.db.set_block_locked(block_id, is_locked).await?;
                 Ok((json!({ "updated": ok, "is_locked": is_locked }), None))
+            }
+            "schedule_fixed_event" => {
+                let title = args["title"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("campo 'title' é obrigatório"))?
+                    .to_string();
+                let date_str = args["date_local"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("campo 'date_local' (YYYY-MM-DD) é obrigatório"))?;
+                let date = NaiveDate::parse_from_str(date_str.trim(), "%Y-%m-%d")
+                    .map_err(|_| anyhow::anyhow!("date_local inválido (use YYYY-MM-DD): {date_str}"))?;
+                let start_str = args["start_hhmm"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("campo 'start_hhmm' (HH:MM) é obrigatório"))?;
+                let end_str = args["end_hhmm"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("campo 'end_hhmm' (HH:MM) é obrigatório"))?;
+                let start_min = parse_hhmm(start_str)
+                    .ok_or_else(|| anyhow::anyhow!("start_hhmm inválido: {start_str}"))?;
+                let end_min = parse_hhmm(end_str)
+                    .ok_or_else(|| anyhow::anyhow!("end_hhmm inválido: {end_str}"))?;
+
+                let offset = FixedOffset::east_opt(self.service.config.local_tz_offset_minutes * 60)
+                    .unwrap_or_else(|| FixedOffset::east_opt(-180 * 60).unwrap());
+
+                let start_time = NaiveTime::from_hms_opt((start_min / 60) as u32, (start_min % 60) as u32, 0)
+                    .ok_or_else(|| anyhow::anyhow!("horário inicial inválido"))?;
+                let end_date = if end_min > start_min {
+                    date
+                } else {
+                    date + Duration::days(1)
+                };
+                let end_time = NaiveTime::from_hms_opt(((end_min % 1440) / 60) as u32, (end_min % 60) as u32, 0)
+                    .ok_or_else(|| anyhow::anyhow!("horário final inválido"))?;
+
+                let start_local = offset
+                    .from_local_datetime(&date.and_time(start_time))
+                    .single()
+                    .ok_or_else(|| anyhow::anyhow!("data/hora inicial inválida"))?;
+                let end_local = offset
+                    .from_local_datetime(&end_date.and_time(end_time))
+                    .single()
+                    .ok_or_else(|| anyhow::anyhow!("data/hora final inválida"))?;
+
+                let task_id = args["task_id"]
+                    .as_str()
+                    .and_then(|s| Uuid::parse_str(s).ok());
+                let kind = match args["kind"].as_str().unwrap_or("personal") {
+                    "work" => BlockKind::Work,
+                    "task" => BlockKind::Task,
+                    "class" => BlockKind::Class,
+                    _ => BlockKind::Personal,
+                };
+
+                let block = TimeBlock {
+                    id: Uuid::new_v4(),
+                    kind,
+                    ref_id: task_id,
+                    course_id: None,
+                    title: title.clone(),
+                    start_at: start_local.with_timezone(&Utc),
+                    end_at: end_local.with_timezone(&Utc),
+                    is_locked: true,
+                    is_skipped: false,
+                    absence_weight: 0,
+                    status: BlockStatus::Planned,
+                };
+                self.service.db.insert_time_block(&block).await?;
+                let (cs, proposal, out) = self.service.reschedule(source, 14).await?;
+                let wd = start_local.weekday().num_days_from_monday() as u8;
+                Ok((
+                    json!({
+                        "fixed_event": {
+                            "id": block.id,
+                            "title": block.title,
+                            "kind": block.kind.as_str(),
+                            "weekday_pt": weekday_full_pt(wd),
+                            "date_local": start_local.format("%Y-%m-%d").to_string(),
+                            "start_local": start_local.format("%H:%M").to_string(),
+                            "end_local": end_local.format("%H:%M").to_string(),
+                            "is_locked": true
+                        },
+                        "changeset_id": cs.id,
+                        "summary_pt": out.summary_pt,
+                        "pending_proposal": proposal
+                    }),
+                    Some(cs.id),
+                ))
+            }
+            "delete_fixed_event" => {
+                let block_id = parse_uuid_arg(args, "block_id")?;
+                let deleted = self.service.db.delete_time_block(block_id).await?;
+                let (cs, _, out) = self.service.reschedule(source, 14).await?;
+                Ok((
+                    json!({
+                        "deleted": deleted,
+                        "changeset_id": cs.id,
+                        "summary_pt": out.summary_pt
+                    }),
+                    Some(cs.id),
+                ))
+            }
+            "delete_task" => {
+                let task_id = parse_uuid_arg(args, "task_id")?;
+                let deleted = self.service.db.delete_task(task_id).await?;
+                let (cs, _, out) = self.service.reschedule(source, 14).await?;
+                Ok((
+                    json!({
+                        "deleted": deleted,
+                        "changeset_id": cs.id,
+                        "summary_pt": out.summary_pt
+                    }),
+                    Some(cs.id),
+                ))
             }
             "reschedule_horizon" => {
                 let horizon_days = args["horizon_days"].as_u64().unwrap_or(14).clamp(1, 30) as u32;
@@ -1191,8 +1315,46 @@ pub fn build_tool_specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
+            name: "schedule_fixed_event".into(),
+            description: "Agenda um compromisso, reunião, evento ou tarefa com DATA E HORÁRIO FIXOS que NÃO podem ser movidos nem recalculados pelo agendador (is_locked=true). Recalcula tarefas flexíveis ao redor automaticamente. USE ESTA FERRAMENTA para reuniões, consultas, provas, entrevistas e qualquer tarefa com hora marcada.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "Nome do compromisso (ex.: Reunião com orientador)" },
+                    "date_local": { "type": "string", "description": "Data local exata YYYY-MM-DD (ex.: 2026-12-29)" },
+                    "start_hhmm": { "type": "string", "description": "Horário local de início HH:MM 24h (ex.: 14:00)" },
+                    "end_hhmm": { "type": "string", "description": "Horário local de término HH:MM 24h (ex.: 15:00)" },
+                    "kind": { "type": "string", "enum": ["personal", "work", "task"], "description": "Tipo do bloco (padrão: personal; use work para reunião de trabalho ou task se vincular a uma tarefa)" },
+                    "task_id": { "type": "string", "description": "UUID opcional de uma tarefa existente se estiver travando-a neste horário" }
+                },
+                "required": ["title", "date_local", "start_hhmm", "end_hhmm"]
+            }),
+        },
+        ToolSpec {
+            name: "delete_fixed_event".into(),
+            description: "Remove um evento/compromisso fixo (ou bloco específico) pelo block_id e recalcula a agenda.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "block_id": { "type": "string" }
+                },
+                "required": ["block_id"]
+            }),
+        },
+        ToolSpec {
+            name: "delete_task".into(),
+            description: "Remove uma tarefa flexível pelo task_id e recalcula a agenda (útil para cancelar tarefas ou corrigir compromissos criados por engano como tarefa).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" }
+                },
+                "required": ["task_id"]
+            }),
+        },
+        ToolSpec {
             name: "lock_class_block".into(),
-            description: "Marca ou desmarca uma aula específica como intocável (ex: dia de prova ou apresentação).".into(),
+            description: "Trava ou destrava um bloco específico (aula, tarefa ou evento) para impedir que seja movido ou dispensado pelo agendador.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
