@@ -331,7 +331,11 @@ impl RoutineApp {
                     .set_target(if self.drawer_open { 1.0 } else { 0.0 });
                 self.last_tick = Instant::now();
                 let _ = self.config.save();
-                Task::none()
+                if self.drawer_open {
+                    scroll_chat_to_bottom()
+                } else {
+                    Task::none()
+                }
             }
             Message::ToggleTheme => {
                 self.config.dark_mode = !self.config.dark_mode;
