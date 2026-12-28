@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use chrono::{DateTime, Duration, FixedOffset, Utc};
+use chrono::{DateTime, Datelike, Duration, FixedOffset, Utc};
 use routine_core::api::ChatResponse;
 use routine_core::{
     BlockKind, FixedRoutine, FixedRoutineKind, ParsedTimetable, Priority, Project, ProjectStatus,
-    RecurringHabit, Task, TaskStatus, TimeWindow, parse_hhmm,
+    RecurringHabit, Task, TaskStatus, TimeWindow, format_hhmm, parse_hhmm,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -181,7 +181,8 @@ impl PersonalAgent {
                     let ls = b.start_at.with_timezone(&offset);
                     let le = b.end_at.with_timezone(&offset);
                     format!(
-                        "• {} {}–{}: {}",
+                        "• {} {} {}–{}: {}",
+                        weekday_short_pt(ls.weekday().num_days_from_monday() as u8),
                         ls.format("%d/%m"),
                         ls.format("%H:%M"),
                         le.format("%H:%M"),
@@ -325,14 +326,52 @@ impl PersonalAgent {
             .courses
             .iter()
             .map(|c| {
+                let sess = c
+                    .sessions
+                    .iter()
+                    .map(|s| {
+                        format!(
+                            "{} {}–{}",
+                            weekday_short_pt(s.weekday),
+                            format_hhmm(s.start_minute),
+                            format_hhmm(s.end_minute)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 format!(
-                    "- id={} | {} ({}): faltas {}/{} (seguras restantes: {})",
+                    "- id={} | {} ({}) [{}]: faltas {}/{} (seguras restantes: {})",
                     c.course.id,
                     c.course.name,
                     c.course.code,
+                    sess,
                     c.budget.used,
                     c.budget.max_absences,
                     c.budget.remaining_safe
+                )
+            })
+            .collect();
+
+        let routines_summary: Vec<String> = overview
+            .fixed_routines
+            .iter()
+            .map(|r| {
+                let days = r
+                    .weekdays
+                    .iter()
+                    .map(|&d| weekday_short_pt(d))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!(
+                    "- id={} | {} ({}) | dias=[{}] ({:?}) | {}–{} | ativa={}",
+                    r.id,
+                    r.name,
+                    r.kind.as_str(),
+                    days,
+                    r.weekdays,
+                    format_hhmm(r.start_minute),
+                    format_hhmm(r.end_minute),
+                    r.active
                 )
             })
             .collect();
@@ -377,13 +416,19 @@ Responda sempre em português do Brasil, de forma direta, objetiva e amigável (
 Data/hora local atual: {} (UTC offset: {} minutos).
 
 REGRAS DE AUTONOMIA E COMPORTAMENTO:
-1. Sempre use as ferramentas (tools) para criar/alterar projetos, tarefas, hábitos (como academia), rotinas fixas (trabalho/sono), progresso/atrasos e recalcular a agenda (`reschedule_horizon`).
-2. Quando o usuário pedir para dividir um projeto grande (ex: TCC), crie o projeto se não existir, quebre em etapas concretas com estimativas realistas em minutos e dependências lógicas usando `create_tasks_batch`, e chame `reschedule_horizon`.
-3. Para atividades recorrentes sem data de término (como academia, leitura, inglês), use `upsert_recurring_habit` (NÃO crie um projeto finito).
-4. Reajustes normais de tarefas e horários são aplicados automaticamente via `reschedule_horizon`. Sempre informe brevemente o que mudou e lembre que ele pode responder "desfazer" para reverter.
-5. NUNCA marque falta em aula sozinho. Se `reschedule_horizon` retornar uma proposta pendente de dispensa de aula (`class_skip`), apresente claramente as informações de saldo de faltas e peça confirmação ("sim" / "não").
+1. Sempre use as ferramentas (tools) para criar/alterar projetos, tarefas, hábitos (como academia), rotinas fixas (trabalho/sono/almoço), progresso/atrasos e recalcular a agenda (`reschedule_horizon`).
+2. ATENÇÃO À CONVENÇÃO DE DIAS DA SEMANA (`weekday` / `weekdays`) em TODAS as ferramentas:
+   0 = Segunda-feira, 1 = Terça-feira, 2 = Quarta-feira, 3 = Quinta-feira, 4 = Sexta-feira, 5 = Sábado, 6 = Domingo.
+   Exemplo: Segunda a Sexta é SEMPRE [0, 1, 2, 3, 4] (NUNCA [1, 2, 3, 4, 5]). Domingo é 6 (NUNCA 0).
+3. Quando o usuário pedir para dividir um projeto grande (ex: TCC), crie o projeto se não existir, quebre em etapas concretas com estimativas realistas em minutos e dependências lógicas usando `create_tasks_batch`, e chame `reschedule_horizon`.
+4. Para atividades recorrentes sem data de término (como academia, leitura, inglês), use `upsert_recurring_habit` (NÃO crie um projeto finito).
+5. Reajustes normais de tarefas e horários são aplicados automaticamente via `reschedule_horizon`. Sempre informe brevemente o que mudou e lembre que ele pode responder "desfazer" para reverter.
+6. NUNCA marque falta em aula sozinho. Se `reschedule_horizon` retornar uma proposta pendente de dispensa de aula (`class_skip`), apresente claramente as informações de saldo de faltas e peça confirmação ("sim" / "não").
 
 ESTADO ATUAL:
+Rotinas fixas (trabalho, sono, refeições, compromissos fixos):
+{}
+
 Projetos ativos:
 {}
 
@@ -400,6 +445,7 @@ Propostas pendentes de aprovação:
 {}"#,
             local_now.format("%Y-%m-%d %H:%M (%A)"),
             self.service.config.local_tz_offset_minutes,
+            join_or_none(&routines_summary),
             join_or_none(&projects_summary),
             join_or_none(&habits_summary),
             join_or_none(&courses_summary),
@@ -578,14 +624,7 @@ Propostas pendentes de aprovação:
                     .unwrap_or_else(Uuid::new_v4);
                 let name = args["name"].as_str().unwrap_or("Trabalho").to_string();
                 let kind = FixedRoutineKind::from_str(args["kind"].as_str().unwrap_or("work"));
-                let weekdays: Vec<u8> = args["weekdays"]
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_u64().map(|n| n.min(6) as u8))
-                            .collect()
-                    })
-                    .unwrap_or_else(|| vec![0, 1, 2, 3, 4]);
+                let weekdays = parse_weekdays_arg(&args["weekdays"]);
                 let start_minute = parse_hhmm(args["start_hhmm"].as_str().unwrap_or("09:00"))
                     .unwrap_or(9 * 60);
                 let end_minute =
@@ -602,6 +641,11 @@ Propostas pendentes de aprovação:
                 };
                 self.service.db.upsert_fixed_routine(&routine).await?;
                 Ok((json!({ "fixed_routine": routine }), None))
+            }
+            "delete_fixed_routine" => {
+                let routine_id = parse_uuid_arg(args, "routine_id")?;
+                let deleted = self.service.db.delete_fixed_routine(routine_id).await?;
+                Ok((json!({ "deleted": deleted }), None))
             }
             "lock_class_block" => {
                 let block_id = parse_uuid_arg(args, "block_id")?;
@@ -699,6 +743,45 @@ fn parse_windows_array(val: &Value) -> Vec<TimeWindow> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn weekday_short_pt(wd: u8) -> &'static str {
+    match wd % 7 {
+        0 => "Seg",
+        1 => "Ter",
+        2 => "Qua",
+        3 => "Qui",
+        4 => "Sex",
+        5 => "Sáb",
+        _ => "Dom",
+    }
+}
+
+fn parse_weekday_value(v: &Value) -> Option<u8> {
+    if let Some(n) = v.as_u64() {
+        return Some(n.min(6) as u8);
+    }
+    let s = v.as_str()?.trim().to_lowercase();
+    match s.as_str() {
+        "0" | "seg" | "segunda" | "segunda-feira" | "mon" | "monday" => Some(0),
+        "1" | "ter" | "terca" | "terça" | "terça-feira" | "terca-feira" | "tue" | "tuesday" => Some(1),
+        "2" | "qua" | "quarta" | "quarta-feira" | "wed" | "wednesday" => Some(2),
+        "3" | "qui" | "quinta" | "quinta-feira" | "thu" | "thursday" => Some(3),
+        "4" | "sex" | "sexta" | "sexta-feira" | "fri" | "friday" => Some(4),
+        "5" | "sab" | "sáb" | "sabado" | "sábado" | "sat" | "saturday" => Some(5),
+        "6" | "dom" | "domingo" | "sun" | "sunday" => Some(6),
+        _ => None,
+    }
+}
+
+fn parse_weekdays_arg(val: &Value) -> Vec<u8> {
+    let mut parsed: Vec<u8> = val
+        .as_array()
+        .map(|arr| arr.iter().filter_map(parse_weekday_value).collect())
+        .unwrap_or_else(|| vec![0, 1, 2, 3, 4]);
+    parsed.sort_unstable();
+    parsed.dedup();
+    parsed
 }
 
 fn join_or_none(lines: &[String]) -> String {
@@ -822,18 +905,33 @@ pub fn build_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "upsert_fixed_routine".into(),
-            description: "Cria ou atualiza uma rotina fixa (trabalho, sono, deslocamento, refeição).".into(),
+            description: "Cria ou atualiza uma rotina fixa (trabalho, sono, deslocamento, refeição). Passe 'id' para editar uma rotina existente. CONVENÇÃO weekdays: 0=Segunda, 1=Terça, 2=Quarta, 3=Quinta, 4=Sexta, 5=Sábado, 6=Domingo (Seg–Sex = [0,1,2,3,4]).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string" },
+                    "id": { "type": "string", "description": "UUID da rotina existente ao atualizar; omita para criar nova." },
                     "name": { "type": "string" },
                     "kind": { "type": "string", "enum": ["work", "sleep", "commute", "meal", "personal"] },
-                    "weekdays": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 6 } },
-                    "start_hhmm": { "type": "string" },
-                    "end_hhmm": { "type": "string" }
+                    "weekdays": {
+                        "type": "array",
+                        "description": "Dias da semana: 0=Segunda, 1=Terça, 2=Quarta, 3=Quinta, 4=Sexta, 5=Sábado, 6=Domingo. Exemplo Seg-Sex: [0,1,2,3,4].",
+                        "items": { "type": "integer", "minimum": 0, "maximum": 6 }
+                    },
+                    "start_hhmm": { "type": "string", "description": "Horário local 24h HH:MM" },
+                    "end_hhmm": { "type": "string", "description": "Horário local 24h HH:MM" }
                 },
                 "required": ["name", "kind", "weekdays", "start_hhmm", "end_hhmm"]
+            }),
+        },
+        ToolSpec {
+            name: "delete_fixed_routine".into(),
+            description: "Remove uma rotina fixa pelo routine_id (chame reschedule_horizon depois para limpar os blocos futuros).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "routine_id": { "type": "string" }
+                },
+                "required": ["routine_id"]
             }),
         },
         ToolSpec {
@@ -921,7 +1019,12 @@ pub fn build_tool_specs() -> Vec<ToolSpec> {
                                             "items": {
                                                 "type": "object",
                                                 "properties": {
-                                                    "weekday": { "type": "integer", "minimum": 0, "maximum": 6 },
+                                                    "weekday": {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                        "maximum": 6,
+                                                        "description": "0=Segunda, 1=Terça, 2=Quarta, 3=Quinta, 4=Sexta, 5=Sábado, 6=Domingo"
+                                                    },
                                                     "start_hhmm": { "type": "string" },
                                                     "end_hhmm": { "type": "string" },
                                                     "absence_weight": { "type": "integer" }

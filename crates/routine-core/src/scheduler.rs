@@ -342,7 +342,10 @@ pub fn schedule_horizon(input: SchedulerInput) -> SchedulerOutput {
     let local_start_date = now.with_timezone(&offset).date_naive();
     let local_end_date = horizon_end.with_timezone(&offset).date_naive();
 
-    // 1. Preserve immutable/historical/locked/skipped/in-progress blocks; drop old planned task/habit blocks in future
+    // 1. Preserve immutable/historical/completed/in-progress/skipped/exam blocks.
+    // Drop future planned Task/Habit blocks AND future planned FixedRoutine blocks so
+    // editing/deleting a fixed routine (e.g., lunch or work weekdays) removes stale ghosts
+    // and re-materializes cleanly from `input.fixed_routines`.
     let mut final_blocks: Vec<TimeBlock> = input
         .existing_blocks
         .iter()
@@ -351,7 +354,14 @@ pub fn schedule_horizon(input: SchedulerInput) -> SchedulerOutput {
                 && b.status == BlockStatus::Planned
                 && !b.is_locked
                 && b.start_at >= now;
-            !is_flexible_planned
+            let is_routine_planned = matches!(
+                b.kind,
+                BlockKind::Work | BlockKind::Sleep | BlockKind::Personal
+            ) && b.ref_id.is_some()
+                && b.status == BlockStatus::Planned
+                && !b.is_skipped
+                && b.start_at >= now;
+            !is_flexible_planned && !is_routine_planned
         })
         .cloned()
         .collect();
@@ -1190,5 +1200,84 @@ mod tests {
         assert_eq!(out.class_skip_proposals.len(), 1);
         assert_eq!(out.class_skip_proposals[0].course_id, skippable_course.id);
         assert_eq!(out.class_skip_proposals[0].absences_used_after, 4);
+    }
+
+    #[test]
+    fn updating_fixed_routine_weekdays_clears_stale_future_blocks() {
+        let now = dt("2026-03-01T12:00:00Z"); // Sunday 09:00 BRT
+        let lunch_id = Uuid::new_v4();
+
+        // First schedule lunch mistakenly on Tue..Sat (1..=5)
+        let wrong_lunch = FixedRoutine {
+            id: lunch_id,
+            name: "Almoço".into(),
+            kind: FixedRoutineKind::Meal,
+            weekdays: vec![1, 2, 3, 4, 5],
+            start_minute: 12 * 60,
+            end_minute: 13 * 60,
+            active: true,
+        };
+        let first = schedule_horizon(SchedulerInput {
+            now,
+            tz_offset_minutes: -180,
+            horizon_days: 7,
+            projects: vec![],
+            tasks: vec![],
+            habits: vec![],
+            courses: vec![],
+            course_sessions: vec![],
+            fixed_routines: vec![wrong_lunch],
+            existing_blocks: vec![],
+        });
+
+        let offset = FixedOffset::east_opt(-180 * 60).unwrap();
+        assert!(
+            first
+                .blocks
+                .iter()
+                .any(|b| b.title == "Almoço"
+                    && b.start_at.with_timezone(&offset).weekday() == chrono::Weekday::Sat),
+            "setup: Saturday should initially have the misplaced lunch"
+        );
+
+        // Now fix lunch to Mon..Fri (0..=4) and reschedule using previous blocks
+        let fixed_lunch = FixedRoutine {
+            id: lunch_id,
+            name: "Almoço".into(),
+            kind: FixedRoutineKind::Meal,
+            weekdays: vec![0, 1, 2, 3, 4],
+            start_minute: 12 * 60,
+            end_minute: 13 * 60,
+            active: true,
+        };
+        let second = schedule_horizon(SchedulerInput {
+            now,
+            tz_offset_minutes: -180,
+            horizon_days: 7,
+            projects: vec![],
+            tasks: vec![],
+            habits: vec![],
+            courses: vec![],
+            course_sessions: vec![],
+            fixed_routines: vec![fixed_lunch],
+            existing_blocks: first.blocks,
+        });
+
+        assert!(
+            !second
+                .blocks
+                .iter()
+                .any(|b| b.title == "Almoço"
+                    && b.start_at.with_timezone(&offset).weekday() == chrono::Weekday::Sat),
+            "Saturday ghost lunch must be removed after fixing weekdays"
+        );
+        assert!(
+            second
+                .blocks
+                .iter()
+                .any(|b| b.title == "Almoço"
+                    && b.start_at.with_timezone(&offset).weekday() == chrono::Weekday::Mon),
+            "Monday lunch must now be present"
+        );
     }
 }

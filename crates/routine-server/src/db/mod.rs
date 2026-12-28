@@ -531,6 +531,14 @@ impl Database {
         Ok(out)
     }
 
+    pub async fn delete_fixed_routine(&self, id: Uuid) -> Result<bool> {
+        let res = sqlx::query("DELETE FROM fixed_routines WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     // ---------------- Time Blocks & ChangeSets ----------------
 
     pub async fn list_time_blocks(&self) -> Result<Vec<TimeBlock>> {
