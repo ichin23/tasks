@@ -1,0 +1,433 @@
+package com.pedro.routine.ui.theme
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.unit.dp
+
+/**
+ * Geometric Material-Symbols-Rounded-style vector icon set (24dp viewport, 1.9dp stroke).
+ * Navigation destinations have both filled (selected) and outlined (unselected) variants
+ * per M3 Expressive accessibility rules.
+ */
+object RoutineIcons {
+
+    private fun icon(
+        name: String,
+        block: ImageVector.Builder.() -> Unit,
+    ): ImageVector = ImageVector.Builder(
+        name = name,
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply(block).build()
+
+    private val stroke = SolidColor(Color.Black)
+
+    fun today(filled: Boolean): ImageVector = icon(if (filled) "TodayFilled" else "Today") {
+        if (filled) {
+            path(fill = stroke, pathFillType = PathFillType.EvenOdd) {
+                moveTo(5f, 4f)
+                horizontalLineTo(19f)
+                arcToRelative(2f, 2f, 0f, false, true, 2f, 2f)
+                verticalLineTo(19f)
+                arcToRelative(2f, 2f, 0f, false, true, -2f, 2f)
+                horizontalLineTo(5f)
+                arcToRelative(2f, 2f, 0f, false, true, -2f, -2f)
+                verticalLineTo(6f)
+                arcToRelative(2f, 2f, 0f, false, true, 2f, -2f)
+                close()
+                moveTo(8f, 12.5f)
+                horizontalLineTo(13f)
+                verticalLineTo(17.5f)
+                horizontalLineTo(8f)
+                close()
+            }
+        } else {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(5f, 5f)
+                horizontalLineTo(19f)
+                arcToRelative(2f, 2f, 0f, false, true, 2f, 2f)
+                verticalLineTo(18f)
+                arcToRelative(2f, 2f, 0f, false, true, -2f, 2f)
+                horizontalLineTo(5f)
+                arcToRelative(2f, 2f, 0f, false, true, -2f, -2f)
+                verticalLineTo(7f)
+                arcToRelative(2f, 2f, 0f, false, true, 2f, -2f)
+                close()
+                moveTo(3f, 9.5f)
+                horizontalLineTo(21f)
+                moveTo(8f, 3f)
+                verticalLineTo(6f)
+                moveTo(16f, 3f)
+                verticalLineTo(6f)
+            }
+            path(fill = stroke) {
+                moveTo(7.5f, 12.5f)
+                horizontalLineTo(11.5f)
+                verticalLineTo(16.5f)
+                horizontalLineTo(7.5f)
+                close()
+            }
+        }
+    }
+
+    fun week(filled: Boolean): ImageVector = icon(if (filled) "WeekFilled" else "Week") {
+        if (filled) {
+            path(fill = stroke) {
+                moveTo(3f, 5f)
+                horizontalLineTo(7.5f)
+                verticalLineTo(19f)
+                horizontalLineTo(3f)
+                close()
+                moveTo(9.75f, 5f)
+                horizontalLineTo(14.25f)
+                verticalLineTo(19f)
+                horizontalLineTo(9.75f)
+                close()
+                moveTo(16.5f, 5f)
+                horizontalLineTo(21f)
+                verticalLineTo(19f)
+                horizontalLineTo(16.5f)
+                close()
+            }
+        } else {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(4f, 5f)
+                horizontalLineTo(20f)
+                arcToRelative(1.5f, 1.5f, 0f, false, true, 1.5f, 1.5f)
+                verticalLineTo(17.5f)
+                arcToRelative(1.5f, 1.5f, 0f, false, true, -1.5f, 1.5f)
+                horizontalLineTo(4f)
+                arcToRelative(1.5f, 1.5f, 0f, false, true, -1.5f, -1.5f)
+                verticalLineTo(6.5f)
+                arcToRelative(1.5f, 1.5f, 0f, false, true, 1.5f, -1.5f)
+                close()
+                moveTo(9.5f, 5f)
+                verticalLineTo(19f)
+                moveTo(14.5f, 5f)
+                verticalLineTo(19f)
+            }
+        }
+    }
+
+    fun projects(filled: Boolean): ImageVector = icon(if (filled) "ProjectsFilled" else "Projects") {
+        if (filled) {
+            path(fill = stroke) {
+                moveTo(3f, 6.5f)
+                arcToRelative(2f, 2f, 0f, false, true, 2f, -2f)
+                horizontalLineTo(9.5f)
+                lineTo(11.5f, 7f)
+                horizontalLineTo(19f)
+                arcToRelative(2f, 2f, 0f, false, true, 2f, 2f)
+                verticalLineTo(17.5f)
+                arcToRelative(2f, 2f, 0f, false, true, -2f, 2f)
+                horizontalLineTo(5f)
+                arcToRelative(2f, 2f, 0f, false, true, -2f, -2f)
+                close()
+            }
+        } else {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(3f, 6.5f)
+                arcToRelative(2f, 2f, 0f, false, true, 2f, -2f)
+                horizontalLineTo(9.5f)
+                lineTo(11.5f, 7f)
+                horizontalLineTo(19f)
+                arcToRelative(2f, 2f, 0f, false, true, 2f, 2f)
+                verticalLineTo(17.5f)
+                arcToRelative(2f, 2f, 0f, false, true, -2f, 2f)
+                horizontalLineTo(5f)
+                arcToRelative(2f, 2f, 0f, false, true, -2f, -2f)
+                close()
+            }
+        }
+    }
+
+    fun agent(filled: Boolean): ImageVector = icon(if (filled) "AgentFilled" else "Agent") {
+        if (filled) {
+            path(fill = stroke) {
+                moveTo(12f, 2.5f)
+                lineTo(14.6f, 9.4f)
+                lineTo(21.5f, 12f)
+                lineTo(14.6f, 14.6f)
+                lineTo(12f, 21.5f)
+                lineTo(9.4f, 14.6f)
+                lineTo(2.5f, 12f)
+                lineTo(9.4f, 9.4f)
+                close()
+            }
+        } else {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 3f)
+                lineTo(14.4f, 9.6f)
+                lineTo(21f, 12f)
+                lineTo(14.4f, 14.4f)
+                lineTo(12f, 21f)
+                lineTo(9.6f, 14.4f)
+                lineTo(3f, 12f)
+                lineTo(9.6f, 9.6f)
+                close()
+            }
+        }
+    }
+
+    fun settings(filled: Boolean): ImageVector = icon(if (filled) "SettingsFilled" else "Settings") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = if (filled) 2.2f else 1.85f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(4f, 7f)
+            horizontalLineTo(20f)
+            moveTo(4f, 12f)
+            horizontalLineTo(20f)
+            moveTo(4f, 17f)
+            horizontalLineTo(20f)
+        }
+        path(fill = stroke) {
+            moveTo(8f, 7f)
+            moveToRelative(-2.3f, 0f)
+            arcToRelative(2.3f, 2.3f, 0f, true, true, 4.6f, 0f)
+            arcToRelative(2.3f, 2.3f, 0f, true, true, -4.6f, 0f)
+            moveTo(16f, 12f)
+            moveToRelative(-2.3f, 0f)
+            arcToRelative(2.3f, 2.3f, 0f, true, true, 4.6f, 0f)
+            arcToRelative(2.3f, 2.3f, 0f, true, true, -4.6f, 0f)
+            moveTo(10f, 17f)
+            moveToRelative(-2.3f, 0f)
+            arcToRelative(2.3f, 2.3f, 0f, true, true, 4.6f, 0f)
+            arcToRelative(2.3f, 2.3f, 0f, true, true, -4.6f, 0f)
+        }
+    }
+
+    val Send: ImageVector = icon("Send") {
+        path(fill = stroke) {
+            moveTo(3.5f, 20.5f)
+            lineTo(21f, 12f)
+            lineTo(3.5f, 3.5f)
+            lineTo(3.5f, 10.2f)
+            lineTo(15f, 12f)
+            lineTo(3.5f, 13.8f)
+            close()
+        }
+    }
+
+    val Add: ImageVector = icon("Add") {
+        path(stroke = stroke, strokeLineWidth = 2.1f, strokeLineCap = StrokeCap.Round) {
+            moveTo(12f, 5f)
+            verticalLineTo(19f)
+            moveTo(5f, 12f)
+            horizontalLineTo(19f)
+        }
+    }
+
+    val Check: ImageVector = icon("Check") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 2.2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(5f, 12.5f)
+            lineTo(9.5f, 17f)
+            lineTo(19f, 7.5f)
+        }
+    }
+
+    val Close: ImageVector = icon("Close") {
+        path(stroke = stroke, strokeLineWidth = 2.1f, strokeLineCap = StrokeCap.Round) {
+            moveTo(6f, 6f)
+            lineTo(18f, 18f)
+            moveTo(18f, 6f)
+            lineTo(6f, 18f)
+        }
+    }
+
+    val Undo: ImageVector = icon("Undo") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(9f, 7f)
+            lineTo(4f, 11.5f)
+            lineTo(9f, 16f)
+            moveTo(5f, 11.5f)
+            horizontalLineTo(15f)
+            arcToRelative(4.5f, 4.5f, 0f, false, true, 0f, 9f)
+            horizontalLineTo(12f)
+        }
+    }
+
+    val Refresh: ImageVector = icon("Refresh") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(19.5f, 12f)
+            arcToRelative(7.5f, 7.5f, 0f, true, true, -2.2f, -5.3f)
+            moveTo(19.5f, 4.5f)
+            verticalLineTo(9f)
+            horizontalLineTo(15f)
+        }
+    }
+
+    fun lock(locked: Boolean): ImageVector = icon(if (locked) "Locked" else "Unlocked") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(6f, 11f)
+            horizontalLineTo(18f)
+            arcToRelative(1.5f, 1.5f, 0f, false, true, 1.5f, 1.5f)
+            verticalLineTo(18.5f)
+            arcToRelative(1.5f, 1.5f, 0f, false, true, -1.5f, 1.5f)
+            horizontalLineTo(6f)
+            arcToRelative(1.5f, 1.5f, 0f, false, true, -1.5f, -1.5f)
+            verticalLineTo(12.5f)
+            arcToRelative(1.5f, 1.5f, 0f, false, true, 1.5f, -1.5f)
+            close()
+            if (locked) {
+                moveTo(8.5f, 11f)
+                verticalLineTo(8f)
+                arcToRelative(3.5f, 3.5f, 0f, false, true, 7f, 0f)
+                verticalLineTo(11f)
+            } else {
+                moveTo(8.5f, 11f)
+                verticalLineTo(8f)
+                arcToRelative(3.5f, 3.5f, 0f, false, true, 6.7f, -1.3f)
+            }
+        }
+    }
+
+    val Upload: ImageVector = icon("Upload") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(12f, 15.5f)
+            verticalLineTo(5f)
+            moveTo(8f, 9f)
+            lineTo(12f, 5f)
+            lineTo(16f, 9f)
+            moveTo(4.5f, 16.5f)
+            verticalLineTo(18.5f)
+            arcToRelative(1.5f, 1.5f, 0f, false, false, 1.5f, 1.5f)
+            horizontalLineTo(18f)
+            arcToRelative(1.5f, 1.5f, 0f, false, false, 1.5f, -1.5f)
+            verticalLineTo(16.5f)
+        }
+    }
+
+    val ChevronLeft: ImageVector = icon("ChevronLeft") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(14.5f, 6.5f)
+            lineTo(9f, 12f)
+            lineTo(14.5f, 17.5f)
+        }
+    }
+
+    val ChevronRight: ImageVector = icon("ChevronRight") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(9.5f, 6.5f)
+            lineTo(15f, 12f)
+            lineTo(9.5f, 17.5f)
+        }
+    }
+
+    val Clock: ImageVector = icon("Clock") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(12f, 3.5f)
+            arcToRelative(8.5f, 8.5f, 0f, true, true, 0f, 17f)
+            arcToRelative(8.5f, 8.5f, 0f, true, true, 0f, -17f)
+            moveTo(12f, 7.5f)
+            verticalLineTo(12f)
+            lineTo(15f, 14f)
+        }
+    }
+
+    val Warning: ImageVector = icon("Warning") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(12f, 4f)
+            lineTo(20.5f, 19f)
+            horizontalLineTo(3.5f)
+            close()
+            moveTo(12f, 10f)
+            verticalLineTo(13.5f)
+            moveTo(12f, 16.5f)
+            horizontalLineTo(12.01f)
+        }
+    }
+
+    val School: ImageVector = icon("School") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(2.5f, 9.5f)
+            lineTo(12f, 5f)
+            lineTo(21.5f, 9.5f)
+            lineTo(12f, 14f)
+            close()
+            moveTo(6f, 11.5f)
+            verticalLineTo(16.5f)
+            curveTo(8.5f, 18.5f, 15.5f, 18.5f, 18f, 16.5f)
+            verticalLineTo(11.5f)
+        }
+    }
+}

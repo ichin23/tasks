@@ -1,0 +1,110 @@
+package com.pedro.routine.android
+
+import android.content.Context
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import com.pedro.routine.state.ConfigStorage
+import com.pedro.routine.state.RoutineAppConfig
+import com.pedro.routine.state.RoutineStore
+import com.pedro.routine.ui.RoutineApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+
+class MainActivity : ComponentActivity() {
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var store: RoutineStore
+    private var pendingPdfHint: String? = null
+
+    private val pdfPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            handlePickedPdf(uri, pendingPdfHint)
+        }
+        pendingPdfHint = null
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+
+        val storage = SharedPreferencesConfigStorage(applicationContext)
+        store = RoutineStore(storage = storage, scope = appScope)
+
+        setContent {
+            RoutineApp(
+                store = store,
+                onRequestPdfPick = { hint ->
+                    pendingPdfHint = hint
+                    pdfPickerLauncher.launch(arrayOf("application/pdf"))
+                },
+            )
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (::store.isInitialized) {
+            store.close()
+        }
+        appScope.cancel()
+    }
+
+    private fun handlePickedPdf(uri: Uri, hint: String?) {
+        val fileName = resolveFileName(uri) ?: "horario.pdf"
+        val bytes = runCatching {
+            contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull() ?: return
+
+        store.uploadPdfTimetable(
+            pdfBytes = bytes,
+            fileName = fileName,
+            hint = hint,
+        )
+    }
+
+    private fun resolveFileName(uri: Uri): String? {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) return cursor.getString(idx)
+            }
+        }
+        return null
+    }
+}
+
+private class SharedPreferencesConfigStorage(context: Context) : ConfigStorage {
+    private val prefs = context.getSharedPreferences("routine_mobile_prefs", Context.MODE_PRIVATE)
+
+    override fun load(): RoutineAppConfig = RoutineAppConfig(
+        serverUrl = prefs.getString(KEY_SERVER_URL, "http://100.64.0.1:8080").orEmpty(),
+        authToken = prefs.getString(KEY_AUTH_TOKEN, "").orEmpty(),
+        darkTheme = prefs.getBoolean(KEY_DARK_THEME, true),
+        hideSleepInWeek = prefs.getBoolean(KEY_HIDE_SLEEP, true),
+    )
+
+    override fun save(config: RoutineAppConfig) {
+        prefs.edit()
+            .putString(KEY_SERVER_URL, config.serverUrl)
+            .putString(KEY_AUTH_TOKEN, config.authToken)
+            .putBoolean(KEY_DARK_THEME, config.darkTheme)
+            .putBoolean(KEY_HIDE_SLEEP, config.hideSleepInWeek)
+            .apply()
+    }
+
+    companion object {
+        private const val KEY_SERVER_URL = "server_url"
+        private const val KEY_AUTH_TOKEN = "auth_token"
+        private const val KEY_DARK_THEME = "dark_theme"
+        private const val KEY_HIDE_SLEEP = "hide_sleep_in_week"
+    }
+}

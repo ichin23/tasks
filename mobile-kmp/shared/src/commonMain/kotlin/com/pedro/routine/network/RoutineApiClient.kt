@@ -1,0 +1,356 @@
+package com.pedro.routine.network
+
+import com.pedro.routine.model.BlockStatus
+import com.pedro.routine.model.ChatMessageDto
+import com.pedro.routine.model.ChatRequest
+import com.pedro.routine.model.ChatResponse
+import com.pedro.routine.model.CreateProjectRequest
+import com.pedro.routine.model.CreateTaskRequest
+import com.pedro.routine.model.HealthResponse
+import com.pedro.routine.model.ParsedTimetable
+import com.pedro.routine.model.PendingProposal
+import com.pedro.routine.model.Priority
+import com.pedro.routine.model.Project
+import com.pedro.routine.model.RecurringHabit
+import com.pedro.routine.model.RescheduleResponse
+import com.pedro.routine.model.RoutineJson
+import com.pedro.routine.model.ScheduleOverview
+import com.pedro.routine.model.SseEvent
+import com.pedro.routine.model.Task
+import com.pedro.routine.model.UndoResponse
+import com.pedro.routine.model.UpsertHabitRequest
+import com.pedro.routine.model.ProposalActionResponse
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutConfig
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.forms.MultiPartFormDataContent
+import io.ktor.client.request.forms.formData
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.patch
+import io.ktor.client.request.post
+import io.ktor.client.request.prepareGet
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.Headers
+import io.ktor.http.HttpHeaders
+import io.ktor.http.contentType
+import io.ktor.http.isSuccess
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.utils.io.readUTF8Line
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.isActive
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+sealed interface SseStreamMessage {
+    data object Connected : SseStreamMessage
+    data class Event(val event: SseEvent) : SseStreamMessage
+    data class Disconnected(val reason: String) : SseStreamMessage
+}
+
+fun parseSseFrame(frame: String): SseEvent? {
+    val dataLines = frame.lineSequence()
+        .map { it.trimEnd('\r') }
+        .filter { it.startsWith("data:") }
+        .map { it.removePrefix("data:").trimStart() }
+        .toList()
+    if (dataLines.isEmpty()) return null
+    return SseEvent.decodeFromJson(dataLines.joinToString("\n"))
+}
+
+class RoutineApiClient(
+    baseUrl: String,
+    token: String,
+) {
+    private val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
+    private val authHeaderValue = "Bearer ${token.trim()}"
+
+    private val client = HttpClient {
+        install(ContentNegotiation) {
+            json(RoutineJson)
+        }
+        install(HttpTimeout) {
+            connectTimeoutMillis = 12_000
+            requestTimeoutMillis = 60_000
+            socketTimeoutMillis = 60_000
+        }
+    }
+
+    private val sseClient = HttpClient {
+        install(HttpTimeout) {
+            connectTimeoutMillis = 12_000
+            requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+            socketTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+        }
+    }
+
+    fun close() {
+        client.close()
+        sseClient.close()
+    }
+
+    suspend fun health(): HealthResponse {
+        val resp = client.get("$normalizedBaseUrl/health")
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun overview(): ScheduleOverview {
+        val resp = client.get("$normalizedBaseUrl/api/v1/overview") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun chatHistory(limit: Int = 80): List<ChatMessageDto> {
+        val resp = client.get("$normalizedBaseUrl/api/v1/chat/history?limit=$limit") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun sendChat(message: String): ChatResponse {
+        val resp = client.post("$normalizedBaseUrl/api/v1/chat") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(ChatRequest(message = message, source = "agent_mobile"))
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun reschedule(horizonDays: Int = 14): RescheduleResponse {
+        val resp = client.post("$normalizedBaseUrl/api/v1/reschedule") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(RescheduleRequest(horizonDays = horizonDays))
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun undo(changesetId: String? = null): UndoResponse {
+        val resp = client.post("$normalizedBaseUrl/api/v1/undo") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(UndoRequest(changesetId = changesetId))
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun createProject(req: CreateProjectRequest): Project {
+        val resp = client.post("$normalizedBaseUrl/api/v1/projects") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun updateProjectPriority(projectId: String, priority: Priority) {
+        val resp = client.patch("$normalizedBaseUrl/api/v1/projects/$projectId/priority") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(PriorityPatchRequest(priority = priority))
+        }
+        ensureSuccess(resp)
+    }
+
+    suspend fun createTask(req: CreateTaskRequest): Task {
+        val resp = client.post("$normalizedBaseUrl/api/v1/tasks") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun reportTaskProgress(
+        taskId: String,
+        addActualMinutes: Int = 0,
+        delayExtraMinutes: Int? = null,
+        markDone: Boolean = false,
+    ) {
+        val resp = client.post("$normalizedBaseUrl/api/v1/tasks/$taskId/progress") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(
+                TaskProgressRequest(
+                    addActualMinutes = addActualMinutes,
+                    delayExtraMinutes = delayExtraMinutes,
+                    markDone = markDone,
+                    autoReschedule = true,
+                ),
+            )
+        }
+        ensureSuccess(resp)
+    }
+
+    suspend fun upsertHabit(req: UpsertHabitRequest): RecurringHabit {
+        val resp = client.post("$normalizedBaseUrl/api/v1/habits") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun setBlockLocked(blockId: String, isLocked: Boolean) {
+        val resp = client.patch("$normalizedBaseUrl/api/v1/blocks/$blockId/lock") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(BlockLockRequest(isLocked = isLocked))
+        }
+        ensureSuccess(resp)
+    }
+
+    suspend fun setBlockStatus(blockId: String, status: BlockStatus) {
+        val resp = client.patch("$normalizedBaseUrl/api/v1/blocks/$blockId/status") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(BlockStatusRequest(status = status))
+        }
+        ensureSuccess(resp)
+    }
+
+    suspend fun importPdf(
+        pdfBytes: ByteArray,
+        fileName: String,
+        hint: String? = null,
+    ): PendingProposal {
+        val resp = client.post("$normalizedBaseUrl/api/v1/schedule/import-pdf") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            setBody(
+                MultiPartFormDataContent(
+                    formData {
+                        append(
+                            key = "file",
+                            value = pdfBytes,
+                            headers = Headers.build {
+                                append(HttpHeaders.ContentType, "application/pdf")
+                                append(HttpHeaders.ContentDisposition, "filename=\"$fileName\"")
+                            },
+                        )
+                        if (!hint.isNullOrBlank()) {
+                            append("hint", hint.trim())
+                        }
+                    },
+                ),
+            )
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun approveProposal(
+        proposalId: String,
+        timetable: ParsedTimetable? = null,
+    ): ProposalActionResponse {
+        val resp = client.post("$normalizedBaseUrl/api/v1/proposals/$proposalId/approve") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            if (timetable != null) {
+                contentType(ContentType.Application.Json)
+                setBody(ApproveProposalRequest(timetable = timetable))
+            }
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun rejectProposal(proposalId: String): ProposalActionResponse {
+        val resp = client.post("$normalizedBaseUrl/api/v1/proposals/$proposalId/reject") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    /** Resilient SSE stream emitting live events from `/api/v1/events` with automatic reconnect. */
+    fun observeSseEvents(): Flow<SseStreamMessage> = flow {
+        val url = "$normalizedBaseUrl/api/v1/events"
+        while (currentCoroutineContext().isActive) {
+            try {
+                sseClient.prepareGet(url) {
+                    header(HttpHeaders.Authorization, authHeaderValue)
+                    header(HttpHeaders.Accept, "text/event-stream")
+                }.execute { response ->
+                    if (!response.status.isSuccess()) {
+                        emit(SseStreamMessage.Disconnected("HTTP ${response.status.value} no SSE"))
+                        return@execute
+                    }
+                    emit(SseStreamMessage.Connected)
+                    val channel = response.bodyAsChannel()
+                    val frameBuilder = StringBuilder()
+                    while (!channel.isClosedForRead && currentCoroutineContext().isActive) {
+                        val line = channel.readUTF8Line() ?: break
+                        if (line.isEmpty()) {
+                            val raw = frameBuilder.toString()
+                            frameBuilder.clear()
+                            parseSseFrame(raw)?.let { emit(SseStreamMessage.Event(it)) }
+                        } else {
+                            frameBuilder.append(line).append('\n')
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                emit(SseStreamMessage.Disconnected(t.message ?: "Conexão SSE interrompida"))
+            }
+            delay(4_000)
+        }
+    }
+
+    private suspend inline fun <reified T> decodeOrThrow(resp: HttpResponse): T {
+        val text = resp.bodyAsText()
+        if (!resp.status.isSuccess()) {
+            throw IllegalStateException("Servidor retornou HTTP ${resp.status.value}: $text")
+        }
+        return RoutineJson.decodeFromString(text)
+    }
+
+    private suspend fun ensureSuccess(resp: HttpResponse) {
+        if (!resp.status.isSuccess()) {
+            val text = runCatching { resp.bodyAsText() }.getOrDefault("")
+            throw IllegalStateException("Servidor retornou HTTP ${resp.status.value}: $text")
+        }
+    }
+
+    @Serializable
+    private data class RescheduleRequest(
+        @SerialName("horizon_days") val horizonDays: Int,
+    )
+
+    @Serializable
+    private data class UndoRequest(
+        @SerialName("changeset_id") val changesetId: String?,
+    )
+
+    @Serializable
+    private data class PriorityPatchRequest(
+        val priority: Priority,
+    )
+
+    @Serializable
+    private data class TaskProgressRequest(
+        @SerialName("add_actual_minutes") val addActualMinutes: Int,
+        @SerialName("delay_extra_minutes") val delayExtraMinutes: Int?,
+        @SerialName("mark_done") val markDone: Boolean,
+        @SerialName("auto_reschedule") val autoReschedule: Boolean,
+    )
+
+    @Serializable
+    private data class BlockLockRequest(
+        @SerialName("is_locked") val isLocked: Boolean,
+    )
+
+    @Serializable
+    private data class BlockStatusRequest(
+        val status: BlockStatus,
+    )
+
+    @Serializable
+    private data class ApproveProposalRequest(
+        val timetable: ParsedTimetable,
+    )
+}
