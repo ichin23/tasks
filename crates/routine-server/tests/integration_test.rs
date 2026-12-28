@@ -106,6 +106,7 @@ fn test_config() -> AppConfig {
         bind_addr: "127.0.0.1:0".into(),
         database_url: "sqlite::memory:".into(),
         api_auth_token: "test-secret-token".into(),
+        mcp_auth_token: "test-mcp-secret".into(),
         local_tz_offset_minutes: -180,
         llm_provider: "mock".into(),
         gemini_api_key: String::new(),
@@ -543,4 +544,177 @@ async fn whatsapp_pdf_attachment_creates_proposal_and_imports_courses_on_approva
     assert_eq!(courses[0].name, "Inteligência Artificial");
     assert_eq!(svc.db.list_course_sessions().await.unwrap().len(), 1);
     assert_eq!(messenger.sent.lock().unwrap().len(), 2);
+}
+
+struct PanickingLlm;
+
+#[async_trait]
+impl LlmProvider for PanickingLlm {
+    fn provider_name(&self) -> &'static str {
+        "panicking"
+    }
+
+    async fn chat_with_tools(&self, _messages: &[LlmMessage], _tools: &[ToolSpec]) -> Result<LlmTurn> {
+        panic!("LLM should NOT have been called for deterministic zero-IA commands!");
+    }
+
+    async fn extract_schedule_from_pdf(
+        &self,
+        _pdf_bytes: &[u8],
+        _hint: Option<&str>,
+    ) -> Result<ParsedTimetable> {
+        panic!("PDF LLM should NOT have been called!");
+    }
+}
+
+#[tokio::test]
+async fn zero_llm_router_handles_quick_commands_without_calling_llm() {
+    let llm = Arc::new(PanickingLlm);
+    let (app, _svc, _messenger) = setup_test_app(llm).await;
+
+    for cmd in ["hoje", "semana", "faltas", "projetos", "replanejar", "desfazer", "ajuda"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/chat")
+                    .header("authorization", "Bearer test-secret-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "message": cmd, "source": "agent_whatsapp" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "command {cmd} failed");
+        let body = read_json(resp).await;
+        assert!(
+            !body["reply"].as_str().unwrap_or_default().is_empty(),
+            "empty reply for {cmd}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mcp_endpoint_auth_initialize_list_and_call_tools_end_to_end() {
+    let llm = Arc::new(PanickingLlm);
+    let (app, svc, _messenger) = setup_test_app(llm).await;
+
+    // 1. Unauthorized without Bearer token -> 401
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Initialize with valid MCP_AUTH_TOKEN -> 200
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", "Bearer test-mcp-secret")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": { "protocolVersion": "2025-03-26" }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let init = read_json(resp).await;
+    assert_eq!(init["result"]["serverInfo"]["name"], "routine-server");
+
+    // 3. tools/list exposes all 13 deterministic tools including import_timetable & upsert_recurring_habit
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", "Bearer test-mcp-secret")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let listed = read_json(resp).await;
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "import_timetable"));
+    assert!(tools.iter().any(|t| t["name"] == "upsert_recurring_habit"));
+    assert!(tools.iter().any(|t| t["name"] == "reschedule_horizon"));
+
+    // 4. tools/call -> Claude Duet / OpenAI Dots imports parsed timetable directly with zero API calls
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", "Bearer test-mcp-secret")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "import_timetable",
+                            "arguments": {
+                                "auto_confirm": true,
+                                "timetable": {
+                                    "semester_label": "2026/1",
+                                    "courses": [{
+                                        "code": "ENG404",
+                                        "name": "Engenharia de Software",
+                                        "total_semester_classes": 60,
+                                        "max_absence_percent": 0.25,
+                                        "sessions": [{
+                                            "weekday": 3,
+                                            "start_hhmm": "19:00",
+                                            "end_hhmm": "21:00",
+                                            "absence_weight": 2
+                                        }]
+                                    }]
+                                }
+                            }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let called = read_json(resp).await;
+    assert_eq!(called["result"]["isError"], false);
+    assert_eq!(svc.db.list_courses().await.unwrap().len(), 1);
+    assert_eq!(svc.db.list_courses().await.unwrap()[0].name, "Engenharia de Software");
 }

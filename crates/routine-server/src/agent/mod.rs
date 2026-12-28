@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, Duration, FixedOffset, Utc};
 use routine_core::api::ChatResponse;
 use routine_core::{
-    FixedRoutine, FixedRoutineKind, Priority, Project, ProjectStatus, RecurringHabit, Task,
-    TaskStatus, TimeWindow, parse_hhmm,
+    BlockKind, FixedRoutine, FixedRoutineKind, ParsedTimetable, Priority, Project, ProjectStatus,
+    RecurringHabit, Task, TaskStatus, TimeWindow, parse_hhmm,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -31,51 +31,17 @@ impl PersonalAgent {
             .append_chat_message(source, "user", trimmed)
             .await?;
 
-        // 1. Fast deterministic shortcuts for undo & pending proposal confirmation
-        let lower = trimmed.to_lowercase();
-        if matches!(lower.as_str(), "desfazer" | "undo" | "/desfazer") {
-            let reply = match self.service.undo_last(None).await? {
-                Some(cs) => format!("Pronto, desfiz a última alteração: \"{}\".", cs.summary_pt),
-                None => "Não há nenhuma alteração recente para desfazer.".to_string(),
-            };
+        // 1. Fast deterministic zero-LLM command router (R$ 0 API cost)
+        if let Some((reply, changeset_id)) = self.try_handle_deterministic_command(source, trimmed).await? {
             self.service
                 .db
                 .append_chat_message(source, "assistant", &reply)
                 .await?;
             return Ok(ChatResponse {
                 reply,
-                changeset_id: None,
+                changeset_id,
                 pending_proposals: self.service.db.list_pending_proposals().await?,
             });
-        }
-
-        let pending = self.service.db.list_pending_proposals().await?;
-        if pending.len() == 1 {
-            let p = &pending[0];
-            if matches!(lower.as_str(), "sim" | "aprovar" | "pode" | "confirmo" | "ok") {
-                let reply = self.service.approve_proposal(p.id, source, None).await?;
-                self.service
-                    .db
-                    .append_chat_message(source, "assistant", &reply)
-                    .await?;
-                return Ok(ChatResponse {
-                    reply,
-                    changeset_id: None,
-                    pending_proposals: self.service.db.list_pending_proposals().await?,
-                });
-            }
-            if matches!(lower.as_str(), "nao" | "não" | "rejeitar" | "cancelar") {
-                let reply = self.service.reject_proposal(p.id).await?;
-                self.service
-                    .db
-                    .append_chat_message(source, "assistant", &reply)
-                    .await?;
-                return Ok(ChatResponse {
-                    reply,
-                    changeset_id: None,
-                    pending_proposals: self.service.db.list_pending_proposals().await?,
-                });
-            }
         }
 
         // 2. Build context-rich system prompt + conversation history
@@ -141,6 +107,181 @@ impl PersonalAgent {
             changeset_id: last_changeset_id,
             pending_proposals: self.service.db.list_pending_proposals().await?,
         })
+    }
+
+    async fn try_handle_deterministic_command(
+        &self,
+        source: &str,
+        trimmed: &str,
+    ) -> Result<Option<(String, Option<Uuid>)>> {
+        let lower = trimmed.to_lowercase();
+        let offset = FixedOffset::east_opt(self.service.config.local_tz_offset_minutes * 60)
+            .unwrap_or_else(|| FixedOffset::east_opt(-180 * 60).unwrap());
+        let local_now = Utc::now().with_timezone(&offset);
+
+        if matches!(lower.as_str(), "desfazer" | "undo" | "/desfazer") {
+            let reply = match self.service.undo_last(None).await? {
+                Some(cs) => format!("Pronto, desfiz a última alteração: \"{}\".", cs.summary_pt),
+                None => "Não há nenhuma alteração recente para desfazer.".to_string(),
+            };
+            return Ok(Some((reply, None)));
+        }
+
+        let pending = self.service.db.list_pending_proposals().await?;
+        if pending.len() == 1 {
+            let p = &pending[0];
+            if matches!(lower.as_str(), "sim" | "aprovar" | "pode" | "confirmo" | "ok") {
+                let reply = self.service.approve_proposal(p.id, source, None).await?;
+                return Ok(Some((reply, None)));
+            }
+            if matches!(lower.as_str(), "nao" | "não" | "rejeitar" | "cancelar") {
+                let reply = self.service.reject_proposal(p.id).await?;
+                return Ok(Some((reply, None)));
+            }
+        }
+
+        if matches!(lower.as_str(), "hoje" | "/hoje" | "agenda" | "/agenda") {
+            let blocks = self.service.db.list_time_blocks().await?;
+            let today = local_now.date_naive();
+            let lines: Vec<String> = blocks
+                .iter()
+                .filter(|b| {
+                    !b.is_skipped
+                        && b.kind != BlockKind::Sleep
+                        && b.start_at.with_timezone(&offset).date_naive() == today
+                })
+                .map(|b| {
+                    let s = b.start_at.with_timezone(&offset).format("%H:%M");
+                    let e = b.end_at.with_timezone(&offset).format("%H:%M");
+                    format!("• {s}–{e}: {}", b.title)
+                })
+                .collect();
+            let reply = if lines.is_empty() {
+                format!("📅 Agenda de hoje ({}): nenhum bloco agendado.", today.format("%d/%m"))
+            } else {
+                format!("📅 Agenda de hoje ({}):\n{}", today.format("%d/%m"), lines.join("\n"))
+            };
+            return Ok(Some((reply, None)));
+        }
+
+        if matches!(lower.as_str(), "semana" | "/semana") {
+            let blocks = self.service.db.list_time_blocks().await?;
+            let start_date = local_now.date_naive();
+            let end_date = start_date + Duration::days(6);
+            let lines: Vec<String> = blocks
+                .iter()
+                .filter(|b| {
+                    if b.is_skipped || b.kind == BlockKind::Sleep {
+                        return false;
+                    }
+                    let d = b.start_at.with_timezone(&offset).date_naive();
+                    d >= start_date && d <= end_date
+                })
+                .map(|b| {
+                    let ls = b.start_at.with_timezone(&offset);
+                    let le = b.end_at.with_timezone(&offset);
+                    format!(
+                        "• {} {}–{}: {}",
+                        ls.format("%d/%m"),
+                        ls.format("%H:%M"),
+                        le.format("%H:%M"),
+                        b.title
+                    )
+                })
+                .collect();
+            let reply = if lines.is_empty() {
+                "🗓️ Nenhum bloco agendado nos próximos 7 dias.".to_string()
+            } else {
+                format!("🗓️ Próximos 7 dias:\n{}", lines.join("\n"))
+            };
+            return Ok(Some((reply, None)));
+        }
+
+        if matches!(lower.as_str(), "faltas" | "/faltas" | "aulas" | "/aulas") {
+            let courses = self.service.db.list_courses_with_budgets().await?;
+            let reply = if courses.is_empty() {
+                "📚 Nenhuma disciplina cadastrada ainda. Envie o PDF da sua grade aqui ou via MCP.".to_string()
+            } else {
+                let lines: Vec<String> = courses
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "• {} ({}): {}/{} faltas usadas | {} segura(s) restante(s)",
+                            c.course.name,
+                            c.course.code,
+                            c.budget.used,
+                            c.budget.max_absences,
+                            c.budget.remaining_safe
+                        )
+                    })
+                    .collect();
+                format!("📚 Saldo de faltas:\n{}", lines.join("\n"))
+            };
+            return Ok(Some((reply, None)));
+        }
+
+        if matches!(lower.as_str(), "projetos" | "/projetos" | "habitos" | "hábitos" | "/habitos") {
+            let projects = self.service.db.list_projects().await?;
+            let tasks = self.service.db.list_tasks().await?;
+            let habits = self.service.db.list_habits().await?;
+
+            let mut parts = Vec::new();
+            if projects.is_empty() {
+                parts.push("📁 Projetos: nenhum cadastrado.".to_string());
+            } else {
+                let plines: Vec<String> = projects
+                    .iter()
+                    .map(|p| {
+                        let open = tasks
+                            .iter()
+                            .filter(|t| t.project_id == p.id && t.status != TaskStatus::Done)
+                            .count();
+                        format!(
+                            "• {} [P{}/5 - {}] — {} tarefa(s) aberta(s)",
+                            p.name,
+                            p.priority.as_u8(),
+                            p.priority.label_pt(),
+                            open
+                        )
+                    })
+                    .collect();
+                parts.push(format!("📁 Projetos:\n{}", plines.join("\n")));
+            }
+            if !habits.is_empty() {
+                let hlines: Vec<String> = habits
+                    .iter()
+                    .map(|h| {
+                        format!(
+                            "• {} [P{}/5] — {} min, {}/sem (piso {}/sem)",
+                            h.name,
+                            h.priority.as_u8(),
+                            h.duration_minutes,
+                            h.target_per_week,
+                            h.min_per_week
+                        )
+                    })
+                    .collect();
+                parts.push(format!("🏃 Hábitos flexíveis:\n{}", hlines.join("\n")));
+            }
+            return Ok(Some((parts.join("\n\n"), None)));
+        }
+
+        if matches!(lower.as_str(), "replanejar" | "/replanejar") {
+            let (cs, proposal, out) = self.service.reschedule(source, 14).await?;
+            let mut reply = format!("{} (Responda 'desfazer' para reverter.)", out.summary_pt);
+            if let Some(p) = proposal {
+                reply.push_str("\n\n");
+                reply.push_str(&p.summary_pt);
+            }
+            return Ok(Some((reply, Some(cs.id))));
+        }
+
+        if matches!(lower.as_str(), "ajuda" | "help" | "/ajuda" | "/help") {
+            let reply = "⚡ Comandos rápidos (custo zero, sem IA):\n• hoje — agenda do dia\n• semana — próximos 7 dias\n• faltas — saldo de faltas por matéria\n• projetos — projetos e hábitos flexíveis\n• replanejar — recalcula sua agenda agora\n• desfazer — reverte o último replanejamento\n• sim / não — aprova ou rejeita proposta pendente\n\nPara pedidos livres ou quebrar projetos, mande uma frase normal ou conecte o Claude Duet / OpenAI Dots via MCP.";
+            return Ok(Some((reply.to_string(), None)));
+        }
+
+        Ok(None)
     }
 
     async fn build_system_prompt(&self) -> Result<String> {
@@ -256,6 +397,20 @@ Propostas pendentes de aprovação:
             join_or_none(&tasks_summary),
             join_or_none(&proposals_summary),
         ))
+    }
+
+    pub async fn execute_tool_value(
+        &self,
+        source: &str,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<(Value, Option<Uuid>)> {
+        let call = ToolCall {
+            id: Uuid::new_v4().to_string(),
+            name: name.to_string(),
+            arguments: arguments.clone(),
+        };
+        self.dispatch_tool(source, &call).await
     }
 
     async fn execute_tool(&self, source: &str, call: &ToolCall) -> (String, Option<Uuid>) {
@@ -476,6 +631,27 @@ Propostas pendentes de aprovação:
                 let overview = self.service.overview().await?;
                 Ok((serde_json::to_value(overview)?, None))
             }
+            "import_timetable" => {
+                let timetable: ParsedTimetable = serde_json::from_value(args["timetable"].clone())
+                    .or_else(|_| serde_json::from_value(args.clone()))?;
+                let auto_confirm = args["auto_confirm"].as_bool().unwrap_or(false);
+                if auto_confirm {
+                    let count = self.service.db.import_timetable(&timetable).await?;
+                    let (cs, proposal, out) = self.service.reschedule(source, 14).await?;
+                    Ok((
+                        json!({
+                            "imported_courses": count,
+                            "changeset_id": cs.id,
+                            "summary_pt": out.summary_pt,
+                            "pending_proposal": proposal
+                        }),
+                        Some(cs.id),
+                    ))
+                } else {
+                    let prop = self.service.create_pdf_import_proposal(timetable).await?;
+                    Ok((json!({ "pending_proposal": prop }), None))
+                }
+            }
             other => anyhow::bail!("ferramenta desconhecida: {other}"),
         }
     }
@@ -515,7 +691,7 @@ fn join_or_none(lines: &[String]) -> String {
     }
 }
 
-fn build_tool_specs() -> Vec<ToolSpec> {
+pub fn build_tool_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "create_project".into(),
@@ -695,6 +871,53 @@ fn build_tool_specs() -> Vec<ToolSpec> {
             name: "get_schedule_overview".into(),
             description: "Consulta a agenda atual, projetos, tarefas, hábitos e saldo de faltas.".into(),
             parameters: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "import_timetable".into(),
+            description: "Importa uma grade horária universitária estruturada (ex: extraída de PDF pelo Claude Duet / OpenAI Dots / Gemini). Cria uma proposta editável por padrão, ou aplica diretamente se auto_confirm=true.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "auto_confirm": { "type": "boolean", "description": "Se true, grava imediatamente e replaneja; se false (padrão), cria proposta pendente de aprovação." },
+                    "timetable": {
+                        "type": "object",
+                        "properties": {
+                            "semester_label": { "type": "string" },
+                            "courses": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "code": { "type": "string" },
+                                        "name": { "type": "string" },
+                                        "professor": { "type": "string" },
+                                        "room": { "type": "string" },
+                                        "total_semester_classes": { "type": "integer" },
+                                        "max_absence_percent": { "type": "number" },
+                                        "sessions": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "weekday": { "type": "integer", "minimum": 0, "maximum": 6 },
+                                                    "start_hhmm": { "type": "string" },
+                                                    "end_hhmm": { "type": "string" },
+                                                    "absence_weight": { "type": "integer" }
+                                                },
+                                                "required": ["weekday", "start_hhmm", "end_hhmm"]
+                                            }
+                                        }
+                                    },
+                                    "required": ["code", "name", "sessions"]
+                                }
+                            },
+                            "warnings": { "type": "array", "items": { "type": "string" } }
+                        },
+                        "required": ["courses"]
+                    }
+                },
+                "required": ["timetable"]
+            }),
         },
     ]
 }

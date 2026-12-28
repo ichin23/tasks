@@ -64,6 +64,7 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/health", get(health))
+        .route("/mcp", post(crate::mcp::post_mcp))
         .route("/webhooks/waha", post(post_waha_webhook))
         .nest("/api/v1", api_routes)
         .layer(CorsLayer::permissive())

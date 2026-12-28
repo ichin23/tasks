@@ -4,5 +4,6 @@ pub mod daemon;
 pub mod db;
 pub mod http;
 pub mod llm;
+pub mod mcp;
 pub mod messaging;
 pub mod service;
