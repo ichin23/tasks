@@ -101,6 +101,7 @@ pub struct RoutineApp {
     pub status_banner: Option<(String, bool)>,
     pub busy: bool,
     pub show_sleep_in_week: bool,
+    pub week_offset: i64,
 
     // Navigation rail + Agent drawer with M3 Expressive spring physics
     pub rail_expanded: bool,
@@ -134,6 +135,8 @@ pub enum Message {
     ToggleTheme,
     ToggleNotifications,
     ToggleShowSleep,
+    ShiftWeek(i64),
+    ResetWeek,
     RefreshAll,
 
     // Async API responses
@@ -267,6 +270,7 @@ impl RoutineApp {
             status_banner: None,
             busy,
             show_sleep_in_week: false,
+            week_offset: 0,
             project_form: ProjectForm::default(),
             task_form: TaskForm::default(),
             habit_form: HabitForm::default(),
@@ -339,6 +343,14 @@ impl RoutineApp {
             }
             Message::ToggleShowSleep => {
                 self.show_sleep_in_week = !self.show_sleep_in_week;
+                Task::none()
+            }
+            Message::ShiftWeek(delta) => {
+                self.week_offset += delta;
+                Task::none()
+            }
+            Message::ResetWeek => {
+                self.week_offset = 0;
                 Task::none()
             }
             Message::RefreshAll => {
@@ -1891,6 +1903,7 @@ mod tests {
             status_banner: None,
             busy: false,
             show_sleep_in_week: false,
+            week_offset: 0,
             project_form: ProjectForm::default(),
             task_form: TaskForm::default(),
             habit_form: HabitForm::default(),

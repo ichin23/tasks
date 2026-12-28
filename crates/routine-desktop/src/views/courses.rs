@@ -219,7 +219,8 @@ fn view_pdf_draft_editor<'a>(draft: &'a PdfDraft, p: Palette) -> Element<'a, Mes
 
         for (sidx, sess) in course.sessions.iter().enumerate() {
             let mut wd_row = row![].spacing(4);
-            for wd in 0..7u8 {
+            // Display Sunday first (6 = Sun, 0 = Mon .. 5 = Sat in backend convention)
+            for wd in [6u8, 0, 1, 2, 3, 4, 5] {
                 wd_row = wd_row.push(
                     button(text(weekday_short_pt(wd)).size(TypeScale::LABEL_SMALL))
                         .padding([5, 8])

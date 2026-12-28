@@ -27,6 +27,8 @@ pub enum IconKind {
     Clock,
     Trash,
     Alert,
+    ChevronLeft,
+    ChevronRight,
 }
 
 pub struct VectorIcon {
@@ -354,6 +356,22 @@ impl<Message> canvas::Program<Message> for VectorIcon {
                 frame.stroke(&ring, stroke);
                 frame.stroke(&Path::line(p(12.0, 8.0), p(12.0, 12.8)), stroke);
                 frame.fill(&Path::circle(p(12.0, 16.0), 1.2 * s / 24.0), self.color);
+            }
+            IconKind::ChevronLeft => {
+                let chev = Path::new(|b| {
+                    b.move_to(p(14.5, 6.0));
+                    b.line_to(p(8.5, 12.0));
+                    b.line_to(p(14.5, 18.0));
+                });
+                frame.stroke(&chev, stroke);
+            }
+            IconKind::ChevronRight => {
+                let chev = Path::new(|b| {
+                    b.move_to(p(9.5, 6.0));
+                    b.line_to(p(15.5, 12.0));
+                    b.line_to(p(9.5, 18.0));
+                });
+                frame.stroke(&chev, stroke);
             }
         }
 

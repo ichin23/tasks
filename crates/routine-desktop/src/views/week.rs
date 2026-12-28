@@ -11,6 +11,42 @@ use crate::widgets::icons::{IconKind, icon};
 
 pub fn view<'a>(app: &'a RoutineApp, p: Palette) -> Element<'a, Message> {
     let today_local = app.now_utc.with_timezone(&Local).date_naive();
+    let days_since_sunday = today_local.weekday().num_days_from_sunday() as i64;
+    let week_start =
+        today_local - ChronoDuration::days(days_since_sunday) + ChronoDuration::weeks(app.week_offset);
+    let week_end = week_start + ChronoDuration::days(6);
+
+    let week_range_label = format!(
+        "{} – {}  ·  use o cadeado nas aulas para marcar prova",
+        week_start.format("%d/%m"),
+        week_end.format("%d/%m")
+    );
+
+    let mut nav_controls = row![
+        button(icon(IconKind::ChevronLeft, 18.0, p.on_surface_variant))
+            .padding(8)
+            .style(neumorphic::icon_button(p, None))
+            .on_press(Message::ShiftWeek(-1)),
+        button(icon(IconKind::ChevronRight, 18.0, p.on_surface_variant))
+            .padding(8)
+            .style(neumorphic::icon_button(p, None))
+            .on_press(Message::ShiftWeek(1)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if app.week_offset != 0 {
+        nav_controls = nav_controls.push(
+            button(
+                text("Esta semana")
+                    .size(TypeScale::LABEL_MEDIUM)
+                    .font(TypeScale::sans_medium()),
+            )
+            .padding([7, 12])
+            .style(neumorphic::text_button(p, p.primary))
+            .on_press(Message::ResetWeek),
+        );
+    }
 
     let header = row![
         column![
@@ -18,12 +54,13 @@ pub fn view<'a>(app: &'a RoutineApp, p: Palette) -> Element<'a, Message> {
                 .size(TypeScale::HEADLINE_MEDIUM)
                 .font(TypeScale::sans_bold())
                 .color(p.on_surface),
-            text("Próximos 7 dias  ·  use o cadeado em qualquer aula para marcar prova")
+            text(week_range_label)
                 .size(TypeScale::BODY_SMALL)
                 .color(p.on_surface_variant),
         ]
         .spacing(4),
         Space::new().width(Length::Fill),
+        nav_controls,
         button(
             if app.show_sleep_in_week {
                 row![
@@ -79,10 +116,11 @@ pub fn view<'a>(app: &'a RoutineApp, p: Palette) -> Element<'a, Message> {
 
     let mut days_row = row![].spacing(10).width(Length::Fill);
 
+    // Sunday (0) -> Saturday (6)
     for offset in 0..7i64 {
-        let day_date = today_local + ChronoDuration::days(offset);
+        let day_date = week_start + ChronoDuration::days(offset);
         let wd_idx = day_date.weekday().num_days_from_monday() as u8;
-        let is_today = offset == 0;
+        let is_today = day_date == today_local;
 
         let mut day_blocks: Vec<&TimeBlock> = app
             .overview
