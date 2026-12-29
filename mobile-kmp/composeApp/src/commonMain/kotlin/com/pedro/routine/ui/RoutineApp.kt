@@ -163,7 +163,16 @@ fun RoutineApp(
                             onSelectDate = { store.selectDate(it) },
                             onToggleHideSleep = { store.toggleHideSleepInWeek() },
                             onToggleBlockLock = { block -> store.setBlockLocked(block.id, !block.isLocked) },
-                            onMarkBlockDone = { block -> store.completeBlockSession(block) },
+                            onCompleteBlockSession = { block, mins, wholeTask ->
+                                store.completeBlockSession(block, mins, wholeTask)
+                            },
+                            onReportBlockDelay = { block, extra ->
+                                val taskId = block.refId
+                                if (taskId != null) {
+                                    store.reportTaskDelay(taskId, extraMinutes = extra)
+                                }
+                            },
+                            onStartFocus = { block -> activeFocusBlockId = block.id },
                         )
 
                         MobileDestination.PLANS -> ProjectsAndCoursesScreen(

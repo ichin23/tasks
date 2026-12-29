@@ -440,23 +440,6 @@ fun TactileCircleIconButton(
     }
 }
 
-/** Compatibility wrapper delegating legacy timeline rows to [TactileScheduleCard]. */
-@Composable
-fun TimelineBlockRow(
-    block: TimeBlock,
-    isCurrent: Boolean,
-    showLineBelow: Boolean,
-    onToggleDone: () -> Unit,
-    onToggleLock: () -> Unit,
-) {
-    TactileScheduleCard(
-        block = block,
-        isCurrent = isCurrent,
-        onClick = onToggleLock,
-        onToggleDone = onToggleDone,
-    )
-}
-
 /** Vertical timeline dot + connector line (retained for auxiliary views). */
 @Composable
 fun TimelineMarker(
