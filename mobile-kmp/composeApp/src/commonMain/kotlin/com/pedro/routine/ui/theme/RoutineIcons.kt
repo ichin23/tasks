@@ -571,4 +571,167 @@ object RoutineIcons {
             close()
         }
     }
+
+    val Dumbbell: ImageVector = icon("Dumbbell") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(6.5f, 7f)
+            verticalLineTo(17f)
+            moveTo(17.5f, 7f)
+            verticalLineTo(17f)
+            moveTo(3.5f, 9f)
+            verticalLineTo(15f)
+            moveTo(20.5f, 9f)
+            verticalLineTo(15f)
+            moveTo(6.5f, 12f)
+            horizontalLineTo(17.5f)
+            moveTo(3.5f, 12f)
+            horizontalLineTo(6.5f)
+            moveTo(17.5f, 12f)
+            horizontalLineTo(20.5f)
+        }
+    }
+
+    val VideoPlay: ImageVector = icon("VideoPlay") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(4f, 6.5f)
+            horizontalLineTo(20f)
+            arcToRelative(2f, 2f, 0f, false, true, 2f, 2f)
+            verticalLineTo(15.5f)
+            arcToRelative(2f, 2f, 0f, false, true, -2f, 2f)
+            horizontalLineTo(4f)
+            arcToRelative(2f, 2f, 0f, false, true, -2f, -2f)
+            verticalLineTo(8.5f)
+            arcToRelative(2f, 2f, 0f, false, true, 2f, -2f)
+            close()
+            moveTo(10f, 9.5f)
+            lineTo(15f, 12f)
+            lineTo(10f, 14.5f)
+            close()
+        }
+    }
+
+    val TrendingUp: ImageVector = icon("TrendingUp") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(3.5f, 16.5f)
+            lineTo(9.5f, 10.5f)
+            lineTo(13.5f, 14.5f)
+            lineTo(20.5f, 7.5f)
+            moveTo(15.5f, 7.5f)
+            horizontalLineTo(20.5f)
+            verticalLineTo(12.5f)
+        }
+    }
+
+    val SkipNext: ImageVector = icon("SkipNext") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(6f, 6.5f)
+            lineTo(14.5f, 12f)
+            lineTo(6f, 17.5f)
+            close()
+            moveTo(18f, 6.5f)
+            verticalLineTo(17.5f)
+        }
+    }
+
+    val DeferClock: ImageVector = icon("DeferClock") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(12f, 4f)
+            arcToRelative(8f, 8f, 0f, true, true, -5.66f, 2.34f)
+            moveTo(12f, 8f)
+            verticalLineTo(12f)
+            lineTo(15f, 13.5f)
+            moveTo(4f, 6.5f)
+            horizontalLineTo(7.5f)
+            verticalLineTo(3f)
+        }
+    }
+
+    val Trophy: ImageVector = icon("Trophy") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(7f, 4.5f)
+            horizontalLineTo(17f)
+            verticalLineTo(10f)
+            arcToRelative(5f, 5f, 0f, false, true, -10f, 0f)
+            close()
+            moveTo(7f, 6.5f)
+            horizontalLineTo(4f)
+            verticalLineTo(9f)
+            arcToRelative(3f, 3f, 0f, false, false, 3f, 3f)
+            moveTo(17f, 6.5f)
+            horizontalLineTo(20f)
+            verticalLineTo(9f)
+            arcToRelative(3f, 3f, 0f, false, true, -3f, 3f)
+            moveTo(12f, 15f)
+            verticalLineTo(19.5f)
+            moveTo(8.5f, 19.5f)
+            horizontalLineTo(15.5f)
+        }
+    }
+
+    val MinimizeDown: ImageVector = icon("MinimizeDown") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(6f, 9f)
+            lineTo(12f, 15f)
+            lineTo(18f, 9f)
+        }
+    }
+
+    val Trash: ImageVector = icon("Trash") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(4.5f, 6.5f)
+            horizontalLineTo(19.5f)
+            moveTo(9f, 6.5f)
+            verticalLineTo(4.5f)
+            horizontalLineTo(15f)
+            verticalLineTo(6.5f)
+            moveTo(6.5f, 6.5f)
+            lineTo(7.5f, 19.5f)
+            horizontalLineTo(16.5f)
+            lineTo(17.5f, 6.5f)
+            moveTo(10f, 10.5f)
+            verticalLineTo(16f)
+            moveTo(14f, 10.5f)
+            verticalLineTo(16f)
+        }
+    }
 }
