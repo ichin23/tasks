@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Rotina IA</string>
+    <string name="app_name">Linity</string>
+    <string name="widget_tasks_name">Linity · Próximas Tarefas</string>
+    <string name="widget_tasks_description">Veja próximas tarefas, destaques de urgência e conclua direto da tela inicial.</string>
+    <string name="widget_refresh_cd">Atualizar tarefas</string>
+    <string name="widget_add_cd">Nova tarefa</string>
+    <string name="widget_complete_cd">Concluir tarefa</string>
 </resources>
