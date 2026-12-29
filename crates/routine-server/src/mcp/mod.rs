@@ -1,10 +1,11 @@
+pub mod oauth;
+
 use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tracing::warn;
 
 use crate::agent::build_tool_specs;
 use crate::http::AppState;
@@ -21,26 +22,23 @@ pub struct JsonRpcRequest {
     pub params: Value,
 }
 
-fn check_mcp_auth(state: &AppState, headers: &HeaderMap) -> bool {
-    let expected = state.service.config.mcp_auth_token.as_str();
-    let supplied = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "));
-    supplied == Some(expected)
+/// MCP Streamable HTTP `GET /mcp` handler (authenticated via `oauth::mcp_auth_middleware`).
+/// Returns `405 Method Not Allowed` since this server does not push unsolicited SSE streams.
+pub async fn get_mcp() -> Response {
+    StatusCode::METHOD_NOT_ALLOWED.into_response()
 }
 
-/// MCP Streamable HTTP endpoint (JSON-RPC 2.0) compatible with Claude Duet, OpenAI Dots,
-/// Claude Code, Gemini CLI, and standard MCP clients.
+/// MCP Streamable HTTP `DELETE /mcp` handler (authenticated via `oauth::mcp_auth_middleware`).
+pub async fn delete_mcp() -> Response {
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// MCP Streamable HTTP endpoint (JSON-RPC 2.0) compatible with ChatGPT, Gemini,
+/// Claude Code, Gemini CLI, and standard MCP clients (authenticated via `oauth::mcp_auth_middleware`).
 pub async fn post_mcp(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(req): Json<JsonRpcRequest>,
 ) -> Response {
-    if !check_mcp_auth(&state, &headers) {
-        warn!("rejected unauthorized /mcp request");
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
 
     if req.jsonrpc != "2.0" {
         return Json(json!({

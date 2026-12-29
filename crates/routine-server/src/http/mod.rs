@@ -66,9 +66,44 @@ pub fn build_router(state: AppState) -> Router {
         .route("/events", get(get_sse_events))
         .route_layer(middleware::from_fn_with_state(state.clone(), bearer_auth));
 
+    let mcp_routes = Router::new()
+        .route(
+            "/mcp",
+            post(crate::mcp::post_mcp)
+                .get(crate::mcp::get_mcp)
+                .delete(crate::mcp::delete_mcp),
+        )
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::mcp::oauth::mcp_auth_middleware,
+        ));
+
     Router::new()
         .route("/health", get(health))
-        .route("/mcp", post(crate::mcp::post_mcp))
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(crate::mcp::oauth::get_protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(crate::mcp::oauth::get_protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(crate::mcp::oauth::get_authorization_server_metadata),
+        )
+        .route(
+            "/.well-known/openid-configuration",
+            get(crate::mcp::oauth::get_authorization_server_metadata),
+        )
+        .route("/oauth/register", post(crate::mcp::oauth::post_register))
+        .route(
+            "/oauth/authorize",
+            get(crate::mcp::oauth::get_authorize).post(crate::mcp::oauth::post_authorize),
+        )
+        .route("/oauth/token", post(crate::mcp::oauth::post_token))
+        .route("/oauth/revoke", post(crate::mcp::oauth::post_revoke))
+        .merge(mcp_routes)
         .route("/webhooks/waha", post(post_waha_webhook))
         .nest("/api/v1", api_routes)
         .layer(CorsLayer::permissive())
