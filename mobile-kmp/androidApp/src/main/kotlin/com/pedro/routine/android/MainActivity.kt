@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -66,6 +67,9 @@ class MainActivity : ComponentActivity() {
                 onRequestPdfPick = { hint ->
                     pendingPdfHint = hint
                     pdfPickerLauncher.launch(arrayOf("application/pdf"))
+                },
+                platformBackHandler = { enabled, onBack ->
+                    BackHandler(enabled = enabled, onBack = onBack)
                 },
             )
         }

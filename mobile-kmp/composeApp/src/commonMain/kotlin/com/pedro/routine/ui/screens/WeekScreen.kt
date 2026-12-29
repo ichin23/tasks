@@ -62,7 +62,6 @@ import com.pedro.routine.model.formatShortDayMonth
 import com.pedro.routine.model.layoutOverlappingBlocks
 import com.pedro.routine.model.localDate
 import com.pedro.routine.model.monthYearHeaderPt
-import com.pedro.routine.model.nowInstant
 import com.pedro.routine.model.sundayWeekDates
 import com.pedro.routine.model.todayLocal
 import com.pedro.routine.model.weekdayShortPt
@@ -76,6 +75,7 @@ import com.pedro.routine.ui.theme.SegmentedPillTabs
 import com.pedro.routine.ui.theme.TactileCircleIconButton
 import com.pedro.routine.ui.theme.TactileScheduleCard
 import com.pedro.routine.ui.theme.blockColorSpec
+import com.pedro.routine.ui.theme.rememberMinuteTickInstant
 import com.pedro.routine.ui.theme.tactileCard
 import com.pedro.routine.ui.theme.tabularMono
 import kotlinx.datetime.LocalDate
@@ -415,7 +415,8 @@ private fun VisualHourGrid(
     val totalGridHeight = hourHeight * totalHours
     val startMinuteOffset = bounds.startHour * 60
 
-    val nowLocal = nowInstant().toLocalDateTime(TimeZone.currentSystemDefault())
+    val nowTick = rememberMinuteTickInstant()
+    val nowLocal = nowTick.toLocalDateTime(TimeZone.currentSystemDefault())
     val nowMinuteOfDay = nowLocal.hour * 60 + nowLocal.minute
 
     val scrollState = rememberScrollState()

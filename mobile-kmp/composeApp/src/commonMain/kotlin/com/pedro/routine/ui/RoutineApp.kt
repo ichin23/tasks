@@ -37,8 +37,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.pedro.routine.model.BlockKind
 import com.pedro.routine.model.BlockStatus
+import com.pedro.routine.model.TimeBlock
 import com.pedro.routine.model.localDate
-import com.pedro.routine.model.nowInstant
 import com.pedro.routine.model.parseInstantOrNull
 import com.pedro.routine.model.todayLocal
 import com.pedro.routine.state.BannerFeedback
@@ -55,6 +55,7 @@ import com.pedro.routine.ui.theme.RoutineIcons
 import com.pedro.routine.ui.theme.RoutineRadius
 import com.pedro.routine.ui.theme.RoutineTheme
 import com.pedro.routine.ui.theme.atmosphericBackground
+import com.pedro.routine.ui.theme.rememberMinuteTickInstant
 import com.pedro.routine.ui.theme.tactileCard
 
 enum class MobileDestination(val label: String) {
@@ -68,19 +69,20 @@ enum class MobileDestination(val label: String) {
 fun RoutineApp(
     store: RoutineStore,
     onRequestPdfPick: (hint: String?) -> Unit,
+    platformBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
 ) {
     val state by store.state.collectAsState()
     var destination by remember { mutableStateOf(MobileDestination.TODAY) }
     var showSettings by remember { mutableStateOf(false) }
     var showQuickAdd by remember { mutableStateOf(false) }
-    var activeFocusBlockId by remember { mutableStateOf<String?>(null) }
+    var activeFocusSnapshot by remember { mutableStateOf<TimeBlock?>(null) }
     var plansInitialTab by remember { mutableIntStateOf(0) }
     var focusedProjectId by remember { mutableStateOf<String?>(null) }
     var chatPrefill by remember { mutableStateOf<String?>(null) }
 
     val pendingCount = state.overview?.pendingProposals?.size ?: 0
+    val now = rememberMinuteTickInstant()
     val today = todayLocal()
-    val now = nowInstant()
     val todayBlocks = remember(state.overview?.blocks, today) {
         state.overview?.blocks
             .orEmpty()
@@ -98,10 +100,15 @@ fun RoutineApp(
         } ?: todayBlocks.firstOrNull { it.status != BlockStatus.COMPLETED && it.kind != BlockKind.SLEEP }
     }
 
+    // Intercept system back button when Settings is open (FocusSessionScreen handles its own back)
+    platformBackHandler(showSettings && activeFocusSnapshot == null) {
+        showSettings = false
+    }
+
     RoutineTheme(darkTheme = state.config.darkTheme) {
         val density = LocalDensity.current
         val isImeVisible = WindowInsets.ime.getBottom(density) > 0
-        val dockVisible = !showSettings && activeFocusBlockId == null && !isImeVisible
+        val dockVisible = !showSettings && activeFocusSnapshot == null && !isImeVisible
 
         Box(
             modifier = Modifier
@@ -138,7 +145,7 @@ fun RoutineApp(
                                 }
                             },
                             onToggleBlockLock = { block -> store.setBlockLocked(block.id, !block.isLocked) },
-                            onStartFocus = { block -> activeFocusBlockId = block.id },
+                            onStartFocus = { block -> activeFocusSnapshot = block },
                             onApproveProposal = { prop -> store.approveProposal(prop) },
                             onRejectProposal = { id -> store.rejectProposal(id) },
                             onOpenSettings = { showSettings = true },
@@ -173,7 +180,7 @@ fun RoutineApp(
                                     store.reportTaskDelay(taskId, extraMinutes = extra)
                                 }
                             },
-                            onStartFocus = { block -> activeFocusBlockId = block.id },
+                            onStartFocus = { block -> activeFocusSnapshot = block },
                         )
 
                         MobileDestination.PLANS -> ProjectsAndCoursesScreen(
@@ -250,10 +257,10 @@ fun RoutineApp(
                 }
             }
 
-            // Full-screen Focus Session Overlay
-            val activeFocusBlock = remember(activeFocusBlockId, state.overview?.blocks) {
-                activeFocusBlockId?.let { id ->
-                    state.overview?.blocks?.firstOrNull { it.id == id }
+            // Full-screen Focus Session Overlay (snapshot-backed so SSE reschedules never drop active focus)
+            val activeFocusBlock = remember(activeFocusSnapshot, state.overview?.blocks) {
+                activeFocusSnapshot?.let { snap ->
+                    state.overview?.blocks?.firstOrNull { it.id == snap.id } ?: snap
                 }
             }
             AnimatedVisibility(
@@ -272,13 +279,14 @@ fun RoutineApp(
                         block = focusBlk,
                         linkedTask = linkedTask,
                         linkedProject = linkedProject,
-                        onClose = { activeFocusBlockId = null },
+                        platformBackHandler = platformBackHandler,
+                        onClose = { activeFocusSnapshot = null },
                         onSavePartialProgress = { taskId, mins ->
                             store.saveTaskPartialFocus(taskId, mins)
                         },
                         onCompleteSession = { blk, mins, wholeTask ->
                             store.completeBlockSession(blk, mins, wholeTask)
-                            activeFocusBlockId = null
+                            activeFocusSnapshot = null
                         },
                     )
                 }
@@ -297,7 +305,7 @@ fun RoutineApp(
                     onCreateProject = { name, prio -> store.createProject(name, prio) },
                     onCreateHabit = { name, mins, target -> store.createHabit(name, mins, target) },
                     onPickPdf = { onRequestPdfPick(null) },
-                    onStartFocus = { block -> activeFocusBlockId = block.id },
+                    onStartFocus = { block -> activeFocusSnapshot = block },
                 )
             }
         }

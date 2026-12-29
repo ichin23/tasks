@@ -50,9 +50,9 @@ import com.pedro.routine.model.durationMinutes
 import com.pedro.routine.model.formatDatePt
 import com.pedro.routine.model.formatDurationMinutes
 import com.pedro.routine.model.formatLocalTime
+import com.pedro.routine.model.formatProjectRemainingLabel
 import com.pedro.routine.model.greetingForHourPt
 import com.pedro.routine.model.localDate
-import com.pedro.routine.model.nowInstant
 import com.pedro.routine.model.parseInstantOrNull
 import com.pedro.routine.model.sundayWeekDates
 import com.pedro.routine.model.todayLocal
@@ -71,9 +71,11 @@ import com.pedro.routine.ui.theme.TactileScheduleCard
 import com.pedro.routine.ui.theme.WavyProgressBar
 import com.pedro.routine.ui.theme.blockColorSpec
 import com.pedro.routine.ui.theme.neumorphicHeroTertiary
+import com.pedro.routine.ui.theme.rememberMinuteTickInstant
 import com.pedro.routine.ui.theme.tactileCard
 import com.pedro.routine.ui.theme.tactileHeroCard
 import com.pedro.routine.ui.theme.tabularMono
+import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlin.math.roundToInt
@@ -97,7 +99,7 @@ fun TodayScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalRoutineColors.current
-    val now = nowInstant()
+    val now = rememberMinuteTickInstant()
     val localNow = now.toLocalDateTime(TimeZone.currentSystemDefault())
     val today = todayLocal()
     val weekDates = remember(today) { sundayWeekDates(today) }
@@ -282,6 +284,7 @@ fun TodayScreen(
             item(key = "hero_focus") {
                 HeroFocusCard(
                     block = focusBlock,
+                    now = now,
                     projectName = linkedProject?.name,
                     onStartFocus = { onStartFocus(focusBlock) },
                     onComplete = { onCompleteBlockSession(focusBlock, focusBlock.durationMinutes(), null) },
@@ -536,13 +539,8 @@ fun TodayScreen(
                                     ),
                                     color = cs.onSurface,
                                 )
-                                val tasksLabel = when (summary.remainingTasks) {
-                                    0 -> "Tudo concluído"
-                                    1 -> "1 tarefa · ${formatDurationMinutes(summary.remainingMinutes)}"
-                                    else -> "${summary.remainingTasks} tarefas · ${formatDurationMinutes(summary.remainingMinutes)}"
-                                }
                                 Text(
-                                    text = tasksLabel,
+                                    text = formatProjectRemainingLabel(summary),
                                     style = MaterialTheme.typography.labelMedium.tabularMono(ext.monoFont),
                                     color = cs.onSurfaceVariant,
                                 )
@@ -606,6 +604,7 @@ fun TodayScreen(
 @Composable
 private fun HeroFocusCard(
     block: TimeBlock,
+    now: Instant,
     projectName: String?,
     onStartFocus: () -> Unit,
     onComplete: () -> Unit,
@@ -614,7 +613,6 @@ private fun HeroFocusCard(
     val cs = MaterialTheme.colorScheme
     val ext = LocalRoutineColors.current
     val spec = blockColorSpec(block.kind)
-    val now = nowInstant()
     val start = parseInstantOrNull(block.startAt)
     val end = parseInstantOrNull(block.endAt)
 

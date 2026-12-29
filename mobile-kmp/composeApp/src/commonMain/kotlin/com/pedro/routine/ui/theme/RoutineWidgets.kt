@@ -31,7 +31,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,9 +65,33 @@ import com.pedro.routine.model.formatDatePt
 import com.pedro.routine.model.formatDurationMinutes
 import com.pedro.routine.model.formatLocalTime
 import com.pedro.routine.model.localDate
+import com.pedro.routine.model.nowInstant
+import kotlinx.coroutines.delay
+import kotlinx.datetime.Instant
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+/**
+ * Lightweight minute-quantized clock tick that refreshes live schedule progress
+ * and the Week hour-grid "Now" line without thrashing recompositions on every millisecond.
+ */
+@Composable
+fun rememberMinuteTickInstant(intervalMs: Long = 30_000L): Instant {
+    fun quantizedNow(): Instant {
+        val epochSec = nowInstant().epochSeconds
+        return Instant.fromEpochSeconds((epochSec / 60L) * 60L)
+    }
+
+    var current by remember { mutableStateOf(quantizedNow()) }
+    LaunchedEffect(intervalMs) {
+        while (true) {
+            current = quantizedNow()
+            delay(intervalMs)
+        }
+    }
+    return current
+}
 
 /** M3 Expressive wavy progress line for the active Hero focus block. */
 @Composable

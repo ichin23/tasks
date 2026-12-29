@@ -57,6 +57,16 @@ data class RoutineUiState(
     val banner: BannerFeedback? = null,
 )
 
+class InFlightGuard {
+    private val activeKeys = mutableSetOf<String>()
+
+    fun tryAcquire(key: String): Boolean = activeKeys.add(key)
+
+    fun release(key: String) {
+        activeKeys.remove(key)
+    }
+}
+
 class RoutineStore(
     private val storage: ConfigStorage,
     private val scope: CoroutineScope,
@@ -66,6 +76,8 @@ class RoutineStore(
 
     private var apiClient: RoutineApiClient? = null
     private var sseJob: Job? = null
+    private val inFlightBlocks = InFlightGuard()
+    private val inFlightTasks = InFlightGuard()
 
     init {
         val cfg = _state.value.config
@@ -397,10 +409,16 @@ class RoutineStore(
         completeWholeTask: Boolean? = null,
     ) {
         val client = apiClient ?: return
+        if (!inFlightBlocks.tryAcquire(block.id)) return
+        val taskId = block.refId
+        val acquiredTask = block.kind == BlockKind.TASK && taskId != null && inFlightTasks.tryAcquire(taskId)
+        if (block.kind == BlockKind.TASK && taskId != null && !acquiredTask) {
+            inFlightBlocks.release(block.id)
+            return
+        }
         scope.launch {
             try {
                 client.setBlockStatus(block.id, BlockStatus.COMPLETED)
-                val taskId = block.refId
                 if (block.kind == BlockKind.TASK && taskId != null) {
                     val linkedTask = _state.value.overview?.tasks?.firstOrNull { it.id == taskId }
                     val logged = elapsedMinutes.coerceAtLeast(1)
@@ -437,6 +455,11 @@ class RoutineStore(
                 _state.update {
                     it.copy(banner = BannerFeedback("Erro ao concluir bloco: ${t.message}", isError = true))
                 }
+            } finally {
+                inFlightBlocks.release(block.id)
+                if (acquiredTask) {
+                    inFlightTasks.release(taskId)
+                }
             }
         }
     }
@@ -444,6 +467,7 @@ class RoutineStore(
     /** Logs partial focus progress on a task without marking its scheduled block completed. */
     fun saveTaskPartialFocus(taskId: String, elapsedMinutes: Int) {
         val client = apiClient ?: return
+        if (!inFlightTasks.tryAcquire(taskId)) return
         val logged = elapsedMinutes.coerceAtLeast(1)
         scope.launch {
             try {
@@ -463,6 +487,8 @@ class RoutineStore(
                 _state.update {
                     it.copy(banner = BannerFeedback("Erro ao salvar progresso: ${t.message}", isError = true))
                 }
+            } finally {
+                inFlightTasks.release(taskId)
             }
         }
     }

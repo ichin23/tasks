@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -98,7 +99,8 @@ fun ProjectsAndCoursesScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         Column(
             modifier = Modifier
@@ -441,13 +443,13 @@ private fun ProjectCard(
                     color = cs.onSurface,
                 )
                 Text(
-                    text = if (summary.remainingMinutes > 0) {
-                        "${formatDurationMinutes(summary.remainingMinutes)} rest."
-                    } else {
-                        "Concluído"
+                    text = when {
+                        summary.totalTasks == 0 -> "Sem tarefas"
+                        summary.remainingMinutes > 0 -> "${formatDurationMinutes(summary.remainingMinutes)} rest."
+                        else -> "Concluído"
                     },
                     style = MaterialTheme.typography.labelMedium.tabularMono(ext.monoFont),
-                    color = if (summary.remainingMinutes > 0) cs.onSurfaceVariant else ext.success,
+                    color = if (summary.totalTasks > 0 && summary.remainingMinutes == 0) ext.success else cs.onSurfaceVariant,
                 )
             }
         }

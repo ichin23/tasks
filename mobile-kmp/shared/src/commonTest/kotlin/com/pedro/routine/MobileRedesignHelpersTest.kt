@@ -15,12 +15,14 @@ import com.pedro.routine.model.computeHabitWeekProgress
 import com.pedro.routine.model.computeProjectProgress
 import com.pedro.routine.model.computeTodaySummary
 import com.pedro.routine.model.formatClockSeconds
+import com.pedro.routine.model.formatProjectRemainingLabel
 import com.pedro.routine.model.greetingForHourPt
 import com.pedro.routine.model.initialFocusDurationSeconds
 import com.pedro.routine.model.layoutOverlappingBlocks
 import com.pedro.routine.model.monthYearHeaderPt
 import com.pedro.routine.model.shouldCompleteWholeTask
 import com.pedro.routine.model.sundayWeekDates
+import com.pedro.routine.state.InFlightGuard
 import kotlinx.datetime.Instant
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
@@ -248,5 +250,40 @@ class MobileRedesignHelpersTest {
         assertEquals("Dez / Jan 2027", monthYearHeaderPt(crossYearWeek))
         val midMonthWeek = sundayWeekDates(LocalDate(2026, 12, 14))
         assertEquals("Dezembro 2026", monthYearHeaderPt(midMonthWeek))
+    }
+
+    @Test
+    fun projectRemainingLabelDistinguishesEmptyFromCompletedProjects() {
+        val project = sampleProject()
+        val empty = computeProjectProgress(project, emptyList())
+        assertEquals("Sem tarefas", formatProjectRemainingLabel(empty))
+
+        val cancelledOnly = computeProjectProgress(
+            project,
+            listOf(sampleTask("tc", estimatedMinutes = 60, status = TaskStatus.CANCELLED)),
+        )
+        assertEquals("Sem tarefas", formatProjectRemainingLabel(cancelledOnly))
+
+        val allDone = computeProjectProgress(
+            project,
+            listOf(sampleTask("td", estimatedMinutes = 60, remainingMinutes = 0, status = TaskStatus.DONE)),
+        )
+        assertEquals("Tudo concluído", formatProjectRemainingLabel(allDone))
+
+        val active = computeProjectProgress(
+            project,
+            listOf(sampleTask("ta", estimatedMinutes = 120, remainingMinutes = 90, status = TaskStatus.IN_PROGRESS)),
+        )
+        assertEquals("1 tarefa · 1h 30min", formatProjectRemainingLabel(active))
+    }
+
+    @Test
+    fun inFlightGuardPreventsConcurrentDuplicateActionsAndReleasesOnFinish() {
+        val guard = InFlightGuard()
+        assertTrue(guard.tryAcquire("blk-1"))
+        assertFalse(guard.tryAcquire("blk-1"))
+        assertTrue(guard.tryAcquire("blk-2"))
+        guard.release("blk-1")
+        assertTrue(guard.tryAcquire("blk-1"))
     }
 }

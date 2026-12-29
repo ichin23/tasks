@@ -128,3 +128,10 @@ fun shouldCompleteWholeTask(
     if (task == null) return true
     return task.remainingMinutes <= elapsedMinutes.coerceAtLeast(1)
 }
+
+fun formatProjectRemainingLabel(summary: ProjectProgressSummary): String = when {
+    summary.totalTasks == 0 -> "Sem tarefas"
+    summary.remainingTasks == 0 -> "Tudo concluído"
+    summary.remainingTasks == 1 -> "1 tarefa · ${formatDurationMinutes(summary.remainingMinutes)}"
+    else -> "${summary.remainingTasks} tarefas · ${formatDurationMinutes(summary.remainingMinutes)}"
+}

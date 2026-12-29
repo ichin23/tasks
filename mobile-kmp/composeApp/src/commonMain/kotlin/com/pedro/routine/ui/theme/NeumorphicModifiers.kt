@@ -82,9 +82,9 @@ fun Modifier.tactileCard(
 ): Modifier = composed {
     val ext = LocalRoutineColors.current
     val base = if (backgroundColor != null) {
-        this.background(backgroundColor, shape)
+        Modifier.background(backgroundColor, shape)
     } else {
-        this.background(
+        Modifier.background(
             brush = Brush.linearGradient(
                 colors = listOf(ext.neuRaiseHi, ext.neuRaiseLo),
                 start = Offset(0f, 0f),
