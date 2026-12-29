@@ -116,8 +116,9 @@ fun RoutineApp(
                 if (showSettings) {
                     SettingsScreen(
                         state = state,
+                        onBack = { showSettings = false },
                         onSaveConfig = { store.updateConfig(it, testAfterSave = true) },
-                        onToggleDarkTheme = { store.toggleDarkTheme() },
+                        onSetDarkTheme = { store.setDarkTheme(it) },
                         onToggleHideSleep = { store.toggleHideSleepInWeek() },
                     )
                 } else {
@@ -142,7 +143,7 @@ fun RoutineApp(
                             onRejectProposal = { id -> store.rejectProposal(id) },
                             onOpenSettings = { showSettings = true },
                             onOpenCoursesPdf = {
-                                plansInitialTab = 1
+                                plansInitialTab = 2
                                 destination = MobileDestination.PLANS
                             },
                             onOpenProject = { projId ->
@@ -151,7 +152,7 @@ fun RoutineApp(
                                 destination = MobileDestination.PLANS
                             },
                             onOpenPlansTab = { tabIdx ->
-                                plansInitialTab = tabIdx.coerceAtMost(1)
+                                plansInitialTab = tabIdx.coerceIn(0, 2)
                                 destination = MobileDestination.PLANS
                             },
                         )
@@ -178,6 +179,8 @@ fun RoutineApp(
                         MobileDestination.PLANS -> ProjectsAndCoursesScreen(
                             state = state,
                             initialTab = plansInitialTab,
+                            focusedProjectId = focusedProjectId,
+                            onFocusedProjectConsumed = { focusedProjectId = null },
                             onCreateProject = { name, prio -> store.createProject(name, prio) },
                             onUpdateProjectPriority = { id, prio -> store.updateProjectPriority(id, prio) },
                             onCreateTask = { projectId, title, mins -> store.createTask(projectId, title, mins) },
