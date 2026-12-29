@@ -6,6 +6,12 @@ pub struct AppConfig {
     pub database_url: String,
     pub api_auth_token: String,
     pub mcp_auth_token: String,
+    pub mcp_public_base_url: Option<String>,
+    pub mcp_oauth_password: String,
+    pub mcp_allow_static_token: bool,
+    pub mcp_oauth_static_client_id: Option<String>,
+    pub mcp_oauth_static_client_secret: Option<String>,
+    pub mcp_oauth_static_redirect_uris: Vec<String>,
     pub local_tz_offset_minutes: i32,
     pub llm_provider: String,
     pub gemini_api_key: String,
@@ -34,11 +40,39 @@ impl AppConfig {
             .collect();
 
         let api_auth_token = env::var("API_AUTH_TOKEN")
-            .unwrap_or_else(|_| "dev-insecure-token".into());
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "dev-insecure-token".into());
         let mcp_auth_token = env::var("MCP_AUTH_TOKEN")
             .ok()
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| api_auth_token.clone());
+        let mcp_public_base_url = env::var("MCP_PUBLIC_BASE_URL")
+            .ok()
+            .map(|v| v.trim().trim_end_matches('/').to_string())
+            .filter(|v| !v.is_empty());
+        let mcp_oauth_password = env::var("MCP_OAUTH_PASSWORD")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| mcp_auth_token.clone());
+        let mcp_allow_static_token = env::var("MCP_ALLOW_STATIC_TOKEN")
+            .ok()
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+        let mcp_oauth_static_client_id = env::var("MCP_OAUTH_STATIC_CLIENT_ID")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let mcp_oauth_static_client_secret = env::var("MCP_OAUTH_STATIC_CLIENT_SECRET")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let mcp_oauth_static_redirect_uris = env::var("MCP_OAUTH_STATIC_REDIRECT_URIS")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
 
         Self {
             bind_addr: env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),
@@ -46,6 +80,12 @@ impl AppConfig {
                 .unwrap_or_else(|_| "sqlite://routine.db?mode=rwc".into()),
             api_auth_token,
             mcp_auth_token,
+            mcp_public_base_url,
+            mcp_oauth_password,
+            mcp_allow_static_token,
+            mcp_oauth_static_client_id,
+            mcp_oauth_static_client_secret,
+            mcp_oauth_static_redirect_uris,
             local_tz_offset_minutes: env::var("LOCAL_TZ_OFFSET_MINUTES")
                 .ok()
                 .and_then(|v| v.parse().ok())

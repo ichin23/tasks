@@ -10,12 +10,14 @@ use uuid::Uuid;
 
 use crate::config::AppConfig;
 use crate::db::Database;
+use crate::mcp::oauth::OAuthPasswordLimiter;
 
 #[derive(Clone)]
 pub struct RoutineService {
     pub db: Database,
     pub config: AppConfig,
     pub events_tx: broadcast::Sender<SseEvent>,
+    pub oauth_limiter: OAuthPasswordLimiter,
 }
 
 impl RoutineService {
@@ -25,6 +27,7 @@ impl RoutineService {
             db,
             config,
             events_tx,
+            oauth_limiter: OAuthPasswordLimiter::default(),
         }
     }
 

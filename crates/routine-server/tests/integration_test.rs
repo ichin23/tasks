@@ -107,6 +107,12 @@ fn test_config() -> AppConfig {
         database_url: "sqlite::memory:".into(),
         api_auth_token: "test-secret-token".into(),
         mcp_auth_token: "test-mcp-secret".into(),
+        mcp_public_base_url: None,
+        mcp_oauth_password: "test-oauth-password".into(),
+        mcp_allow_static_token: false,
+        mcp_oauth_static_client_id: None,
+        mcp_oauth_static_client_secret: None,
+        mcp_oauth_static_redirect_uris: vec![],
         local_tz_offset_minutes: -180,
         llm_provider: "mock".into(),
         gemini_api_key: String::new(),
@@ -605,13 +611,14 @@ async fn mcp_endpoint_auth_initialize_list_and_call_tools_end_to_end() {
     let llm = Arc::new(PanickingLlm);
     let (app, svc, _messenger) = setup_test_app(llm).await;
 
-    // 1. Unauthorized without Bearer token -> 401
+    // 1. Unauthorized without Bearer token -> 401 with WWW-Authenticate resource_metadata
     let resp = app
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/mcp")
+                .header("host", "127.0.0.1:8080")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })
@@ -622,15 +629,39 @@ async fn mcp_endpoint_auth_initialize_list_and_call_tools_end_to_end() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        resp.headers()
+            .get("www-authenticate")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("resource_metadata="))
+    );
 
-    // 2. Initialize with valid MCP_AUTH_TOKEN -> 200
+    // Seed an active OAuth access token in SQLite for MCP requests
+    let oauth_access_token = "test-oauth-access-token";
+    svc.db
+        .insert_oauth_token(&routine_server::db::OAuthToken {
+            id: Uuid::new_v4(),
+            client_id: "mcp_test_client".into(),
+            access_token_hash: routine_server::mcp::oauth::sha256_hex(oauth_access_token),
+            refresh_token_hash: None,
+            scope: "mcp:tools".into(),
+            resource: None,
+            access_expires_at: Utc::now() + chrono::Duration::hours(1),
+            refresh_expires_at: None,
+            revoked_at: None,
+            created_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+
+    // 2. Initialize with valid OAuth access token -> 200
     let resp = app
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/mcp")
-                .header("authorization", "Bearer test-mcp-secret")
+                .header("authorization", format!("Bearer {oauth_access_token}"))
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
@@ -649,14 +680,14 @@ async fn mcp_endpoint_auth_initialize_list_and_call_tools_end_to_end() {
     let init = read_json(resp).await;
     assert_eq!(init["result"]["serverInfo"]["name"], "routine-server");
 
-    // 3. tools/list exposes all 13 deterministic tools including import_timetable & upsert_recurring_habit
+    // 3. tools/list exposes all deterministic tools including import_timetable & upsert_recurring_habit
     let resp = app
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/mcp")
-                .header("authorization", "Bearer test-mcp-secret")
+                .header("authorization", format!("Bearer {oauth_access_token}"))
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} })
@@ -673,14 +704,14 @@ async fn mcp_endpoint_auth_initialize_list_and_call_tools_end_to_end() {
     assert!(tools.iter().any(|t| t["name"] == "upsert_recurring_habit"));
     assert!(tools.iter().any(|t| t["name"] == "reschedule_horizon"));
 
-    // 4. tools/call -> Claude Duet / OpenAI Dots imports parsed timetable directly with zero API calls
+    // 4. tools/call -> imports parsed timetable directly with zero API calls
     let resp = app
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/mcp")
-                .header("authorization", "Bearer test-mcp-secret")
+                .header("authorization", format!("Bearer {oauth_access_token}"))
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
