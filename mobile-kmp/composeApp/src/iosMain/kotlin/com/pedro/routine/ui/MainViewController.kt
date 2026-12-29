@@ -12,7 +12,7 @@ fun MainViewController(): UIViewController = ComposeUIViewController {
     val store = remember { RoutineStore(InMemoryConfigStorage(), scope) }
     RoutineApp(
         store = store,
-        onRequestPdfPick = {
+        onRequestPdfPick = { _, _ ->
             // iOS UIDocumentPickerViewController hook
         },
     )

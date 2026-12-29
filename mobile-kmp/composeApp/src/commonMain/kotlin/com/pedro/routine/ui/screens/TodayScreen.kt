@@ -96,6 +96,8 @@ fun TodayScreen(
     onOpenCoursesPdf: () -> Unit,
     onOpenProject: (String) -> Unit,
     onOpenPlansTab: (Int) -> Unit,
+    onStartWorkoutTemplate: (String) -> Unit = {},
+    onResumeWorkoutSession: (String) -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalRoutineColors.current
@@ -277,7 +279,55 @@ fun TodayScreen(
             }
         }
 
-        // 4. Hero Focus Card
+        // 4. Active Workout Resume Banner (top priority when a gym session is minimized)
+        state.workoutDashboard?.activeSession?.let { activeSession ->
+            item(key = "active_workout_resume") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tactileCard(
+                            shape = RoundedCornerShape(RoutineRadius.BentoCard),
+                            backgroundColor = cs.primaryContainer,
+                        )
+                        .clickable { onResumeWorkoutSession(activeSession.session.id) }
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = RoutineIcons.Dumbbell,
+                        contentDescription = null,
+                        tint = cs.onPrimaryContainer,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Treino em andamento · Bloco ${(activeSession.session.completedBlocks + 1).coerceAtMost(activeSession.session.totalBlocks.coerceAtLeast(1))}/${activeSession.session.totalBlocks}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.onPrimaryContainer,
+                        )
+                        Text(
+                            text = activeSession.session.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = cs.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    ExpressiveActionButton(
+                        onClick = { onResumeWorkoutSession(activeSession.session.id) },
+                        containerColor = cs.primary,
+                        contentColor = cs.onPrimary,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text("Retomar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 4b. Hero Focus Card
         if (focusBlock != null) {
             val linkedTask = focusBlock.refId?.let { tasksById[it] }
             val linkedProject = linkedTask?.projectId?.let { projectsById[it] }
@@ -317,6 +367,76 @@ fun TodayScreen(
                     ) {
                         Icon(RoutineIcons.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Text("Replanejar semana", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+
+        // 4c. Próximo Treino Bento Card (zero-friction 1-tap start anytime)
+        val workoutDash = state.workoutDashboard
+        val nextWorkout = workoutDash?.nextWorkout
+        if (workoutDash?.activeSession == null && workoutDash?.activeProgram != null && nextWorkout != null) {
+            item(key = "next_workout_card") {
+                val c = workoutDash.consistency
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tactileCard(shape = RoundedCornerShape(RoutineRadius.BentoCard))
+                        .clickable { onOpenPlansTab(3) }
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(RoutineRadius.MD))
+                            .background(if (c.trainedToday) ext.successContainer else cs.secondaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = RoutineIcons.Dumbbell,
+                            contentDescription = null,
+                            tint = if (c.trainedToday) ext.onSuccessContainer else cs.onSecondaryContainer,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = if (c.trainedToday) {
+                                "Treino de hoje concluído ✓ · ${c.workoutsThisWeek}/${c.weeklyTarget} na semana"
+                            } else {
+                                "Semana ${nextWorkout.template.weekNumber} · Treino ${nextWorkout.template.code} · ${c.workoutsThisWeek}/${c.weeklyTarget} na semana"
+                            },
+                            style = MaterialTheme.typography.labelSmall.tabularMono(ext.monoFont),
+                            color = if (c.trainedToday) ext.success else cs.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = nextWorkout.template.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${nextWorkout.blocks.size} blocos · Sequência 100%: ${c.fullCompletionStreak}",
+                            style = MaterialTheme.typography.labelSmall.tabularMono(ext.monoFont),
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+
+                    ExpressiveActionButton(
+                        onClick = { onStartWorkoutTemplate(nextWorkout.template.id) },
+                        containerColor = cs.primary,
+                        contentColor = cs.onPrimary,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                    ) {
+                        Text("Começar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     }
                 }
             }

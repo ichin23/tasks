@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import com.pedro.routine.state.ConfigStorage
 import com.pedro.routine.state.RoutineAppConfig
 import com.pedro.routine.state.RoutineStore
+import com.pedro.routine.ui.PdfPickTarget
 import com.pedro.routine.ui.RoutineApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,14 +28,16 @@ class MainActivity : ComponentActivity() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var store: RoutineStore
+    private var pendingPdfTarget: PdfPickTarget = PdfPickTarget.TIMETABLE
     private var pendingPdfHint: String? = null
 
     private val pdfPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) {
-            handlePickedPdf(uri, pendingPdfHint)
+            handlePickedPdf(uri, pendingPdfTarget, pendingPdfHint)
         }
+        pendingPdfTarget = PdfPickTarget.TIMETABLE
         pendingPdfHint = null
     }
 
@@ -64,7 +67,8 @@ class MainActivity : ComponentActivity() {
 
             RoutineApp(
                 store = store,
-                onRequestPdfPick = { hint ->
+                onRequestPdfPick = { target, hint ->
+                    pendingPdfTarget = target
                     pendingPdfHint = hint
                     pdfPickerLauncher.launch(arrayOf("application/pdf"))
                 },
@@ -83,17 +87,25 @@ class MainActivity : ComponentActivity() {
         appScope.cancel()
     }
 
-    private fun handlePickedPdf(uri: Uri, hint: String?) {
-        val fileName = resolveFileName(uri) ?: "horario.pdf"
+    private fun handlePickedPdf(uri: Uri, target: PdfPickTarget, hint: String?) {
+        val defaultName = if (target == PdfPickTarget.WORKOUT) "ficha-treino.pdf" else "horario.pdf"
+        val fileName = resolveFileName(uri) ?: defaultName
         val bytes = runCatching {
             contentResolver.openInputStream(uri)?.use { it.readBytes() }
         }.getOrNull() ?: return
 
-        store.uploadPdfTimetable(
-            pdfBytes = bytes,
-            fileName = fileName,
-            hint = hint,
-        )
+        when (target) {
+            PdfPickTarget.TIMETABLE -> store.uploadPdfTimetable(
+                pdfBytes = bytes,
+                fileName = fileName,
+                hint = hint,
+            )
+
+            PdfPickTarget.WORKOUT -> store.uploadWorkoutPdf(
+                pdfBytes = bytes,
+                fileName = fileName,
+            )
+        }
     }
 
     private fun resolveFileName(uri: Uri): String? {
