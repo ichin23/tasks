@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_tasks_description"
+    android:initialLayout="@layout/glance_default_loading_layout"
+    android:maxResizeHeight="@dimen/linity_widget_max_resize_height"
+    android:maxResizeWidth="@dimen/linity_widget_max_resize_width"
+    android:minHeight="@dimen/linity_widget_min_height"
+    android:minResizeHeight="@dimen/linity_widget_min_resize_height"
+    android:minResizeWidth="@dimen/linity_widget_min_resize_width"
+    android:minWidth="@dimen/linity_widget_min_width"
+    android:previewLayout="@layout/widget_tasks_preview"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellHeight="@integer/linity_widget_target_cell_height"
+    android:targetCellWidth="@integer/linity_widget_target_cell_width"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen" />

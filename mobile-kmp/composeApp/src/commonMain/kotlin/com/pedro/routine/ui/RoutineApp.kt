@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -76,6 +77,7 @@ fun RoutineApp(
     store: RoutineStore,
     onRequestPdfPick: (target: PdfPickTarget, hint: String?) -> Unit,
     platformBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
+    openQuickAddRequestId: Int = 0,
 ) {
     val state by store.state.collectAsState()
     var destination by remember { mutableStateOf(MobileDestination.TODAY) }
@@ -85,6 +87,14 @@ fun RoutineApp(
     var plansInitialTab by remember { mutableIntStateOf(0) }
     var focusedProjectId by remember { mutableStateOf<String?>(null) }
     var chatPrefill by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(openQuickAddRequestId) {
+        if (openQuickAddRequestId > 0) {
+            showSettings = false
+            activeFocusSnapshot = null
+            showQuickAdd = true
+        }
+    }
 
     val pendingCount = state.overview?.pendingProposals?.size ?: 0
     val now = rememberMinuteTickInstant()
