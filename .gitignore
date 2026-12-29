@@ -12,3 +12,5 @@ waha-sessions/
 mobile-kmp/local.properties
 mobile-kmp/.gradle/
 mobile-kmp/**/build/
+.worktrees/
+.superpowers/
