@@ -463,6 +463,7 @@ REGRAS DE AUTONOMIA E COMPORTAMENTO:
 6. Para atividades recorrentes sem data de término (como academia, leitura, inglês), use `upsert_recurring_habit` (NÃO crie um projeto finito).
 7. Reajustes normais de tarefas flexíveis são aplicados automaticamente via `reschedule_horizon` (sempre respeitando blocos fixos/travados). Informe brevemente o que mudou e lembre que ele pode responder "desfazer" para reverter.
 8. NUNCA marque falta em aula sozinho. Se `reschedule_horizon` retornar uma proposta pendente de dispensa de aula (`class_skip`), apresente claramente as informações de saldo de faltas e peça confirmação ("sim" / "não").
+9. Para perguntas sobre ficha de academia, próximo treino da fila ou evolução de carga em um exercício, use `get_workout_status` e `get_exercise_history`.
 
 ESTADO ATUAL:
 Rotinas fixas (trabalho, sono, refeições, compromissos fixos):
@@ -1042,6 +1043,53 @@ Propostas pendentes de aprovação:
                     Ok((json!({ "pending_proposal": prop }), None))
                 }
             }
+            "get_workout_status" => {
+                let dash = self.service.workout_dashboard().await?;
+                Ok((
+                    json!({
+                        "active_program": dash.active_program,
+                        "next_workout": dash.next_workout,
+                        "active_session": dash.active_session.map(|s| s.session),
+                        "consistency": dash.consistency,
+                        "recent_sessions": dash.recent_sessions.into_iter().take(5).collect::<Vec<_>>()
+                    }),
+                    None,
+                ))
+            }
+            "get_exercise_history" => {
+                let query = args["exercise_query"].as_str().unwrap_or("").trim();
+                if query.is_empty() {
+                    let tracked = self.service.db.list_tracked_exercise_summaries().await?;
+                    return Ok((json!({ "tracked_exercises": tracked }), None));
+                }
+                let canonical = routine_core::workouts::canonicalize_exercise_key(query);
+                if let Some(hist) = self.service.exercise_history(&canonical).await? {
+                    return Ok((serde_json::to_value(hist)?, None));
+                }
+                let tracked = self.service.db.list_tracked_exercise_summaries().await?;
+                let q_lower = query.to_lowercase();
+                if let Some(matched) = tracked.iter().find(|t| {
+                    t.canonical_key.contains(&canonical)
+                        || canonical.contains(&t.canonical_key)
+                        || t.display_name.to_lowercase().contains(&q_lower)
+                }) {
+                    if let Some(hist) = self
+                        .service
+                        .exercise_history(&matched.canonical_key)
+                        .await?
+                    {
+                        return Ok((serde_json::to_value(hist)?, None));
+                    }
+                }
+                Ok((
+                    json!({
+                        "found": false,
+                        "query": query,
+                        "available_exercises": tracked.into_iter().take(20).map(|t| t.display_name).collect::<Vec<_>>()
+                    }),
+                    None,
+                ))
+            }
             other => anyhow::bail!("ferramenta desconhecida: {other}"),
         }
     }
@@ -1460,6 +1508,25 @@ pub fn build_tool_specs() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["timetable"]
+            }),
+        },
+        ToolSpec {
+            name: "get_workout_status".into(),
+            description: "Consulta a ficha de treino de academia ativa, o próximo treino da fila (com exercícios e cargas anteriores), sessão em andamento e consistência semanal.".into(),
+            parameters: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "get_exercise_history".into(),
+            description: "Consulta o histórico e evolução de carga (peso máximo, 1RM estimado, séries e PRs) de um exercício da academia.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "exercise_query": {
+                        "type": "string",
+                        "description": "Nome ou trecho do exercício (ex.: 'supino inclinado', 'voador', 'agachamento livre')"
+                    }
+                },
+                "required": ["exercise_query"]
             }),
         },
     ]

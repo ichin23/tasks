@@ -17,7 +17,8 @@ use routine_server::agent::PersonalAgent;
 use routine_server::config::AppConfig;
 use routine_server::db::Database;
 use routine_server::http::{AppState, build_router};
-use routine_server::llm::{LlmMessage, LlmProvider, LlmTurn, ToolSpec};
+use routine_server::daemon::tick_once;
+use routine_server::llm::{LlmMessage, LlmProvider, LlmTurn, ToolCall, ToolSpec};
 use routine_server::messaging::MessagingChannel;
 use routine_server::service::RoutineService;
 use serde_json::{Value, json};
@@ -700,4 +701,237 @@ async fn test_post_finish_edit_and_delete_recomputes_prs_and_reverts_habit() {
     assert_eq!(del1_st, StatusCode::OK);
     let blocks_after_del1 = service.db.list_time_blocks().await.unwrap();
     assert!(!blocks_after_del1.iter().any(|b| b.id == adhoc_block_id));
+}
+
+#[tokio::test]
+async fn test_daemon_suppresses_gym_reminder_after_training_today_and_enriches_morning_briefing() {
+    let mut cfg = test_config();
+    let now = Utc::now();
+    let offset = chrono::FixedOffset::east_opt(cfg.local_tz_offset_minutes * 60).unwrap();
+    cfg.morning_briefing_time = now.with_timezone(&offset).format("%H:%M").to_string();
+
+    let db = Database::connect(&cfg.database_url).await.unwrap();
+    let service = RoutineService::new(db, cfg);
+    let messenger = MockMessenger::default();
+
+    let habit = insert_academia_habit(&service).await;
+    let pdf = build_synthetic_workout_pdf();
+    let preview = service.import_workout_pdf(&pdf, "ficha.pdf").await.unwrap();
+    service
+        .activate_workout_program(
+            preview.program.id,
+            ActivateProgramRequest {
+                start_template_order: Some(0),
+                linked_habit_id: Some(habit.id),
+            },
+        )
+        .await
+        .unwrap();
+
+    // Upcoming Academia block in 10 minutes
+    let upcoming_block = TimeBlock {
+        id: Uuid::new_v4(),
+        kind: BlockKind::Habit,
+        ref_id: Some(habit.id),
+        course_id: None,
+        title: "Academia".into(),
+        start_at: now + chrono::Duration::minutes(10),
+        end_at: now + chrono::Duration::minutes(70),
+        is_locked: false,
+        is_skipped: false,
+        absence_weight: 0,
+        status: BlockStatus::Planned,
+    };
+    service.db.insert_time_block(&upcoming_block).await.unwrap();
+
+    // Tick 1 (before training): sends enriched reminder + morning briefing with workout queue
+    tick_once(&service, &messenger).await.unwrap();
+    {
+        let sent = messenger.sent.lock().unwrap();
+        assert!(
+            sent.iter()
+                .any(|(_, txt)| txt.contains("Na fila da academia") && txt.contains("Treino A")),
+            "expected morning briefing with next workout, got: {:?}",
+            *sent
+        );
+        assert!(
+            sent.iter()
+                .any(|(_, txt)| txt.contains("Academia") && txt.contains("Treino A")),
+            "expected enriched upcoming gym reminder, got: {:?}",
+            *sent
+        );
+    }
+
+    // Complete a workout today
+    let s = service
+        .start_or_resume_workout_session(StartSessionRequest {
+            template_id: preview.templates[0].id,
+            force_new: false,
+        })
+        .await
+        .unwrap();
+    service
+        .finish_workout_session(s.session.id, FinishSessionRequest::default())
+        .await
+        .unwrap();
+
+    // Insert a second upcoming planned Academia block today (e.g. evening)
+    let second_block = TimeBlock {
+        id: Uuid::new_v4(),
+        kind: BlockKind::Habit,
+        ref_id: Some(habit.id),
+        course_id: None,
+        title: "Academia".into(),
+        start_at: Utc::now() + chrono::Duration::minutes(5),
+        end_at: Utc::now() + chrono::Duration::minutes(65),
+        is_locked: false,
+        is_skipped: false,
+        absence_weight: 0,
+        status: BlockStatus::Planned,
+    };
+    service.db.insert_time_block(&second_block).await.unwrap();
+
+    let count_before = messenger.sent.lock().unwrap().len();
+    tick_once(&service, &messenger).await.unwrap();
+    let count_after = messenger.sent.lock().unwrap().len();
+    assert_eq!(
+        count_before, count_after,
+        "gym reminder should be suppressed after training today"
+    );
+}
+
+#[tokio::test]
+async fn test_agent_workout_tools_return_status_and_exercise_history() {
+    let cfg = test_config();
+    let db = Database::connect(&cfg.database_url).await.unwrap();
+    let service = RoutineService::new(db, cfg);
+
+    let pdf = build_synthetic_workout_pdf();
+    let preview = service.import_workout_pdf(&pdf, "ficha.pdf").await.unwrap();
+    service
+        .activate_workout_program(
+            preview.program.id,
+            ActivateProgramRequest {
+                start_template_order: Some(0),
+                linked_habit_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Log a completed session for Voador
+    let s = service
+        .start_or_resume_workout_session(StartSessionRequest {
+            template_id: preview.templates[0].id,
+            force_new: false,
+        })
+        .await
+        .unwrap();
+    service
+        .upsert_workout_set(
+            s.session.id,
+            UpsertSetLogRequest {
+                session_exercise_id: s.blocks[0].exercises[0].exercise.id,
+                set_number: 1,
+                weight_kg: Some(45.0),
+                reps: Some(10),
+                note: String::new(),
+                completed: true,
+            },
+        )
+        .await
+        .unwrap();
+    service
+        .finish_workout_session(s.session.id, FinishSessionRequest::default())
+        .await
+        .unwrap();
+
+    // Capture tool result messages sent back to MockLlm
+    struct CapturingLlm {
+        turns: Mutex<VecDeque<LlmTurn>>,
+        seen_tool_results: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    #[async_trait]
+    impl LlmProvider for CapturingLlm {
+        fn provider_name(&self) -> &'static str {
+            "mock"
+        }
+        async fn chat_with_tools(
+            &self,
+            messages: &[LlmMessage],
+            _tools: &[ToolSpec],
+        ) -> Result<LlmTurn> {
+            let mut seen = self.seen_tool_results.lock().unwrap();
+            seen.clear();
+            for m in messages {
+                if let LlmMessage::ToolResult { name, content, .. } = m {
+                    seen.push((name.clone(), content.clone()));
+                }
+            }
+            let mut q = self.turns.lock().unwrap();
+            Ok(q.pop_front()
+                .unwrap_or_else(|| LlmTurn::Text("Seu próximo treino é Treino A e seu último Voador foi 45 kg.".into())))
+        }
+        async fn extract_schedule_from_pdf(
+            &self,
+            _pdf_bytes: &[u8],
+            _hint: Option<&str>,
+        ) -> Result<ParsedTimetable> {
+            unreachable!()
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let llm = Arc::new(CapturingLlm {
+        turns: Mutex::new(
+            vec![
+                LlmTurn::ToolCalls(vec![
+                    ToolCall {
+                        id: "c1".into(),
+                        name: "get_workout_status".into(),
+                        arguments: json!({}),
+                        thought_signature: None,
+                    },
+                    ToolCall {
+                        id: "c2".into(),
+                        name: "get_exercise_history".into(),
+                        arguments: json!({ "exercise_query": "voador" }),
+                        thought_signature: None,
+                    },
+                ]),
+                LlmTurn::Text("Resumo pronto!".into()),
+            ]
+            .into(),
+        ),
+        seen_tool_results: seen.clone(),
+    });
+
+    let agent = PersonalAgent::new(service, llm);
+    let resp = agent
+        .handle_message("agent_mobile", "Qual meu próximo treino e minha carga no voador?")
+        .await
+        .unwrap();
+    assert_eq!(resp.reply, "Resumo pronto!");
+
+    let results = seen.lock().unwrap();
+    let status_res = results
+        .iter()
+        .find(|(n, _)| n == "get_workout_status")
+        .expect("get_workout_status result");
+    assert!(
+        status_res.1.contains("PEITO, OMBRO E BÍCEPS") && !status_res.1.contains("erro"),
+        "unexpected status tool result: {}",
+        status_res.1
+    );
+
+    let hist_res = results
+        .iter()
+        .find(|(n, _)| n == "get_exercise_history")
+        .expect("get_exercise_history result");
+    assert!(
+        hist_res.1.contains("45.0") && hist_res.1.contains("voador"),
+        "unexpected history tool result: {}",
+        hist_res.1
+    );
 }

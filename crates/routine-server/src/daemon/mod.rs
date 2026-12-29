@@ -29,6 +29,26 @@ pub async fn tick_once(service: &RoutineService, messenger: &dyn MessagingChanne
     let primary_chat = &service.config.whatsapp_primary_chat_id;
 
     // 1. Upcoming block reminders (e.g. 15 min before start)
+    let workout_dash = service.workout_dashboard().await.ok();
+    let linked_habit_id = workout_dash
+        .as_ref()
+        .and_then(|d| d.active_program.as_ref())
+        .and_then(|p| p.linked_habit_id);
+    let trained_today = workout_dash
+        .as_ref()
+        .map(|d| d.consistency.trained_today)
+        .unwrap_or(false);
+    let next_workout_summary = workout_dash
+        .as_ref()
+        .and_then(|d| d.next_workout.as_ref())
+        .map(|nw| {
+            (
+                nw.template.week_number,
+                nw.template.code.clone(),
+                nw.template.title.clone(),
+            )
+        });
+
     let lead = service.config.reminder_lead_minutes.max(1);
     let blocks = service.db.list_time_blocks().await?;
     for b in &blocks {
@@ -36,6 +56,12 @@ pub async fn tick_once(service: &RoutineService, messenger: &dyn MessagingChanne
             continue;
         }
         if matches!(b.kind, BlockKind::Sleep) {
+            continue;
+        }
+        let is_linked_gym_block = b.kind == BlockKind::Habit
+            && linked_habit_id.is_some()
+            && b.ref_id == linked_habit_id;
+        if is_linked_gym_block && trained_today {
             continue;
         }
         let mins_until = (b.start_at - now).num_minutes();
@@ -51,13 +77,20 @@ pub async fn tick_once(service: &RoutineService, messenger: &dyn MessagingChanne
                 if !primary_chat.is_empty() {
                     let ls = b.start_at.with_timezone(&offset);
                     let le = b.end_at.with_timezone(&offset);
-                    let text = format!(
+                    let mut text = format!(
                         "⏰ Em {} min ({}–{}): *{}*\nSe precisar adiar ou concluir depois, é só me mandar mensagem aqui.",
                         mins_until,
                         ls.format("%H:%M"),
                         le.format("%H:%M"),
                         b.title
                     );
+                    if is_linked_gym_block {
+                        if let Some((w, ref code, ref title)) = next_workout_summary {
+                            text.push_str(&format!(
+                                "\n🏋️ Na fila: Semana {w} · Treino {code} — {title}"
+                            ));
+                        }
+                    }
                     if let Err(e) = messenger.send_text(primary_chat, &text).await {
                         error!("failed to send WhatsApp reminder: {e:?}");
                     } else {
@@ -88,7 +121,7 @@ pub async fn tick_once(service: &RoutineService, messenger: &dyn MessagingChanne
                 })
                 .collect();
 
-            let body = if today_blocks.is_empty() {
+            let mut body = if today_blocks.is_empty() {
                 "☀️ Bom dia! Hoje sua agenda está livre. Me diga o que quer priorizar.".to_string()
             } else {
                 format!(
@@ -97,6 +130,17 @@ pub async fn tick_once(service: &RoutineService, messenger: &dyn MessagingChanne
                     today_blocks.join("\n")
                 )
             };
+            if let Some(ref dash) = workout_dash {
+                if dash.active_program.is_some()
+                    && dash.consistency.workouts_this_week < dash.consistency.weekly_target
+                {
+                    if let Some((w, ref code, ref title)) = next_workout_summary {
+                        body.push_str(&format!(
+                            "\n🏋️ Na fila da academia: Semana {w} · Treino {code} ({title})"
+                        ));
+                    }
+                }
+            }
             let _ = messenger.send_text(primary_chat, &body).await;
         }
     }
