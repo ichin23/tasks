@@ -10,6 +10,7 @@ data class WidgetCacheState(
     val lastSyncedEpochMs: Long? = null,
     val isOffline: Boolean = false,
     val lastError: String? = null,
+    val serverUrl: String? = null,
 )
 
 interface WidgetCacheStore {
@@ -35,6 +36,7 @@ class SharedPrefsWidgetCacheStore(context: Context) : WidgetCacheStore {
             lastSyncedEpochMs = lastSynced,
             isOffline = prefs.getBoolean(KEY_IS_OFFLINE, false),
             lastError = prefs.getString(KEY_LAST_ERROR, null),
+            serverUrl = prefs.getString(KEY_SERVER_URL, null),
         )
     }
 
@@ -57,18 +59,32 @@ class SharedPrefsWidgetCacheStore(context: Context) : WidgetCacheStore {
         } else {
             editor.remove(KEY_LAST_ERROR)
         }
+        if (state.serverUrl != null) {
+            editor.putString(KEY_SERVER_URL, state.serverUrl)
+        } else {
+            editor.remove(KEY_SERVER_URL)
+        }
         editor.apply()
     }
 
-    fun saveFromApp(overview: ScheduleOverview, syncedAtEpochMs: Long = System.currentTimeMillis()) {
+    fun saveFromApp(
+        overview: ScheduleOverview,
+        serverUrl: String,
+        syncedAtEpochMs: Long = System.currentTimeMillis(),
+    ) {
         save(
             WidgetCacheState(
                 overview = overview,
                 lastSyncedEpochMs = syncedAtEpochMs,
                 isOffline = false,
                 lastError = null,
+                serverUrl = serverUrl.trim().trimEnd('/'),
             ),
         )
+    }
+
+    fun clear() {
+        save(WidgetCacheState())
     }
 
     companion object {
@@ -77,5 +93,6 @@ class SharedPrefsWidgetCacheStore(context: Context) : WidgetCacheStore {
         private const val KEY_LAST_SYNCED_MS = "last_synced_epoch_ms"
         private const val KEY_IS_OFFLINE = "is_offline"
         private const val KEY_LAST_ERROR = "last_error"
+        private const val KEY_SERVER_URL = "server_url"
     }
 }

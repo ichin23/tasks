@@ -216,4 +216,29 @@ class WidgetTaskRadarTest {
         assertEquals("Alta", radar.items[2].badgeText)
         assertEquals("3 urgentes", radar.headerStatusText)
     }
+
+    @Test
+    fun missedBlockWithFutureEndStillMarksTaskOverdueAndIsNotSelectedAsNextSlot() {
+        val project = Project(id = "p1", name = "Estudo", priority = Priority.MEDIUM)
+        val task = Task(id = "t1", projectId = "p1", title = "Revisar artigo", estimatedMinutes = 60, remainingMinutes = 60)
+        val missedCurrentBlock = TimeBlock(
+            id = "b-missed-now",
+            kind = BlockKind.TASK,
+            refId = "t1",
+            title = "Revisar artigo",
+            startAt = "2026-12-29T17:30:00Z", // started 30m ago
+            endAt = "2026-12-29T19:00:00Z",   // ends 1h from now, already marked MISSED
+            status = BlockStatus.MISSED,
+        )
+        val radar = buildWidgetTaskRadar(
+            overview = ScheduleOverview("2026-12-29T18:00:00Z", listOf(missedCurrentBlock), listOf(project), listOf(task)),
+            now = now,
+            timeZone = tz,
+        )
+
+        val item = radar.items.single()
+        assertEquals(UrgencyTier.OVERDUE, item.urgencyTier)
+        assertEquals("Bloco perdido", item.badgeText)
+        assertNull(item.nextBlockStartIso)
+    }
 }

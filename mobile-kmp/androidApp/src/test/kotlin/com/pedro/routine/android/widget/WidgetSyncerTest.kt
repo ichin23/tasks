@@ -9,7 +9,9 @@ import com.pedro.routine.model.TaskStatus
 import com.pedro.routine.model.TimeBlock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -173,5 +175,108 @@ class WidgetSyncerTest {
         assertEquals(initialOverview, store.state.overview)
         assertTrue(store.state.isOffline)
         assertEquals(1_000L, store.state.lastSyncedEpochMs)
+    }
+
+    @Test
+    fun duplicateConcurrentCompleteTaskDoesNotCreateExtraApiClients() = runTest {
+        val store = InMemoryWidgetCacheStore(
+            WidgetCacheState(overview = initialOverview, lastSyncedEpochMs = 1_000L),
+        )
+        val gate = CompletableDeferred<Unit>()
+        var apiFactoryCalls = 0
+        val coordinator = WidgetTaskCoordinator(
+            cacheStore = store,
+            apiFactory = {
+                apiFactoryCalls++
+                object : WidgetTaskApi {
+                    override suspend fun fetchOverview(): ScheduleOverview = initialOverview.copy(tasks = emptyList(), blocks = emptyList())
+                    override suspend fun completeTask(taskId: String) {
+                        gate.await()
+                    }
+                    override fun close() = Unit
+                }
+            },
+            onRender = {},
+            clockMs = { 7_000L },
+        )
+
+        val first = async { coordinator.completeTask("t1") }
+        val second = async { coordinator.completeTask("t1") }
+        testScheduler.runCurrent()
+        gate.complete(Unit)
+        first.await()
+        second.await()
+
+        assertEquals(1, apiFactoryCalls)
+    }
+
+    @Test
+    fun throwingOptimisticOnRenderReleasesGuardClosesApiAndAllowsRetry() = runTest {
+        val store = InMemoryWidgetCacheStore(
+            WidgetCacheState(overview = initialOverview, lastSyncedEpochMs = 1_000L),
+        )
+        var shouldThrowOnRender = true
+        var apiCalls = 0
+        var closeCalls = 0
+        val coordinator = WidgetTaskCoordinator(
+            cacheStore = store,
+            apiFactory = {
+                object : WidgetTaskApi {
+                    override suspend fun fetchOverview(): ScheduleOverview =
+                        initialOverview.copy(tasks = listOf(sampleTask.copy(status = TaskStatus.DONE, remainingMinutes = 0)), blocks = emptyList())
+                    override suspend fun completeTask(taskId: String) {
+                        apiCalls++
+                    }
+                    override fun close() {
+                        closeCalls++
+                    }
+                }
+            },
+            onRender = {
+                if (shouldThrowOnRender) {
+                    shouldThrowOnRender = false
+                    throw IllegalStateException("IPC failure")
+                }
+            },
+            clockMs = { 9_000L },
+        )
+
+        runCatching { coordinator.completeTask("t1") }
+        // Even if the first optimistic render failed, the guard was released, API was closed, and task was restored
+        assertEquals(1, closeCalls)
+        assertEquals(TaskStatus.TODO, store.state.overview?.tasks?.single()?.status)
+
+        // Subsequent tap must succeed (not permanently wedged in inFlightTaskIds)
+        coordinator.completeTask("t1")
+        assertEquals(1, apiCalls)
+        assertEquals(TaskStatus.DONE, store.state.overview?.tasks?.single()?.status)
+    }
+
+    @Test
+    fun refreshTimeoutMarksOfflineAndRendersInsteadOfSwallowingState() = runTest {
+        val store = InMemoryWidgetCacheStore(
+            WidgetCacheState(overview = initialOverview, lastSyncedEpochMs = 1_000L, isOffline = false),
+        )
+        var renderCount = 0
+        val hangingApi = object : WidgetTaskApi {
+            override suspend fun fetchOverview(): ScheduleOverview = withTimeout(10L) {
+                delay(5_000L)
+                initialOverview
+            }
+            override suspend fun completeTask(taskId: String) = Unit
+            override fun close() = Unit
+        }
+        val coordinator = WidgetTaskCoordinator(
+            cacheStore = store,
+            apiFactory = { hangingApi },
+            onRender = { renderCount++ },
+            clockMs = { 8_000L },
+        )
+
+        coordinator.refresh()
+
+        assertEquals(1, renderCount)
+        assertTrue(store.state.isOffline)
+        assertEquals(initialOverview, store.state.overview)
     }
 }

@@ -16,9 +16,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
-import androidx.glance.appwidget.updateAll
 import com.pedro.routine.android.widget.LinityTasksWidget
 import com.pedro.routine.android.widget.SharedPrefsWidgetCacheStore
+import com.pedro.routine.state.ConnectionStatus
 import com.pedro.routine.state.RoutineStore
 import com.pedro.routine.ui.PdfPickTarget
 import com.pedro.routine.ui.RoutineApp
@@ -74,18 +74,39 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(state.overview, state.connectionStatus) {
+                val freshOverview = state.overview
+                if (freshOverview != null &&
+                    state.config.isConfigured &&
+                    state.connectionStatus == ConnectionStatus.ONLINE
+                ) {
+                    withContext(Dispatchers.IO) {
+                        widgetCache.saveFromApp(
+                            overview = freshOverview,
+                            serverUrl = state.config.serverUrl,
+                        )
+                        runCatching {
+                            LinityTasksWidget.triggerRender(applicationContext)
+                        }
+                    }
+                }
+            }
+
             LaunchedEffect(
-                state.overview,
                 state.config.darkTheme,
                 state.config.serverUrl,
                 state.config.authToken,
             ) {
                 withContext(Dispatchers.IO) {
-                    state.overview?.let { freshOverview ->
-                        widgetCache.saveFromApp(freshOverview)
+                    val normalizedUrl = state.config.serverUrl.trim().trimEnd('/')
+                    val cachedServerUrl = widgetCache.load().serverUrl
+                    if (!state.config.isConfigured ||
+                        (cachedServerUrl != null && cachedServerUrl != normalizedUrl)
+                    ) {
+                        widgetCache.clear()
                     }
                     runCatching {
-                        LinityTasksWidget().updateAll(applicationContext)
+                        LinityTasksWidget.triggerRender(applicationContext)
                     }
                 }
             }

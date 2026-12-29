@@ -76,7 +76,11 @@ fun buildWidgetTaskRadar(
         val blocksForTask = taskBlocksByTaskId[task.id].orEmpty()
         val nextBlockEntry = blocksForTask
             .mapNotNull { block ->
-                if (block.isSkipped || block.status == BlockStatus.COMPLETED || block.status == BlockStatus.SKIPPED) {
+                if (block.isSkipped ||
+                    block.status == BlockStatus.COMPLETED ||
+                    block.status == BlockStatus.SKIPPED ||
+                    block.status == BlockStatus.MISSED
+                ) {
                     return@mapNotNull null
                 }
                 val start = parseInstantOrNull(block.startAt) ?: return@mapNotNull null

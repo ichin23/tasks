@@ -7,6 +7,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
@@ -17,6 +19,7 @@ import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.ActionCallback
@@ -26,8 +29,9 @@ import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.lazy.items
 import androidx.glance.appwidget.provideContent
-import androidx.glance.appwidget.updateAll
+import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.background
+import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
@@ -39,10 +43,17 @@ import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
+import androidx.glance.state.GlanceStateDefinition
+import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
 import com.pedro.routine.android.AndroidConfigStorage
 import com.pedro.routine.android.MainActivity
 import com.pedro.routine.android.R
@@ -51,16 +62,12 @@ import com.pedro.routine.model.WidgetTaskItem
 import com.pedro.routine.model.WidgetTaskRadarSnapshot
 import com.pedro.routine.model.buildWidgetTaskRadar
 import com.pedro.routine.model.nowInstant
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 
 private val TASK_ID_PARAM = ActionParameters.Key<String>("task_id")
+private val RENDER_REVISION_KEY = longPreferencesKey("render_revision")
 
 private data class WidgetPalette(
     val canvas: Color,
@@ -118,23 +125,31 @@ private val LightWidgetPalette = WidgetPalette(
 
 class LinityTasksWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Exact
+    override val stateDefinition: GlanceStateDefinition<*> = PreferencesGlanceStateDefinition
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val config = AndroidConfigStorage(context).load()
-        val cache = SharedPrefsWidgetCacheStore(context).load()
-        val radar = cache.overview?.let { overview ->
-            buildWidgetTaskRadar(
-                overview = overview,
-                now = nowInstant(),
-                timeZone = TimeZone.currentSystemDefault(),
-                maxItems = 20,
-            )
-        }
-        val palette = if (config.darkTheme) DarkWidgetPalette else LightWidgetPalette
-
+        val appContext = context.applicationContext
         provideContent {
+            // Read Glance Preferences state inside provideContent so every triggerRender()
+            // recomposes with fresh cache, theme, config, and current wall-clock time even
+            // while an AppWidgetSession is still active.
+            val prefs = currentState<Preferences>()
+            val revision = prefs[RENDER_REVISION_KEY] ?: 0L
+            val config = AndroidConfigStorage(appContext).load()
+            val cache = SharedPrefsWidgetCacheStore(appContext).load()
+            val radar = cache.overview?.let { overview ->
+                buildWidgetTaskRadar(
+                    overview = overview,
+                    now = nowInstant(),
+                    timeZone = TimeZone.currentSystemDefault(),
+                    maxItems = 20,
+                )
+            }
+            val palette = if (config.darkTheme) DarkWidgetPalette else LightWidgetPalette
+
             LinityTasksWidgetContent(
-                context = context,
+                context = appContext,
+                renderRevision = revision,
                 isConfigured = config.isConfigured,
                 cache = cache,
                 radar = radar,
@@ -142,11 +157,29 @@ class LinityTasksWidget : GlanceAppWidget() {
             )
         }
     }
+
+    companion object {
+        suspend fun triggerRender(context: Context) {
+            val appContext = context.applicationContext
+            val manager = GlanceAppWidgetManager(appContext)
+            val widget = LinityTasksWidget()
+            val glanceIds = manager.getGlanceIds(LinityTasksWidget::class.java)
+            for (glanceId in glanceIds) {
+                updateAppWidgetState(appContext, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+                    prefs.toMutablePreferences().apply {
+                        this[RENDER_REVISION_KEY] = (this[RENDER_REVISION_KEY] ?: 0L) + 1L
+                    }
+                }
+                widget.update(appContext, glanceId)
+            }
+        }
+    }
 }
 
 @Composable
 private fun LinityTasksWidgetContent(
     context: Context,
+    @Suppress("UNUSED_PARAMETER") renderRevision: Long,
     isConfigured: Boolean,
     cache: WidgetCacheState,
     radar: WidgetTaskRadarSnapshot?,
@@ -189,6 +222,8 @@ private fun LinityTasksWidgetContent(
         when {
             !isConfigured -> {
                 StatusCard(
+                    modifier = GlanceModifier.defaultWeight().fillMaxWidth(),
+                    isCompactHeight = isCompactHeight,
                     title = "Configure o servidor na Linity",
                     subtitle = "Toque para conectar sua agenda e tarefas",
                     actionLabel = "Abrir Linity",
@@ -201,6 +236,8 @@ private fun LinityTasksWidgetContent(
 
             radar == null && cache.isOffline -> {
                 StatusCard(
+                    modifier = GlanceModifier.defaultWeight().fillMaxWidth(),
+                    isCompactHeight = isCompactHeight,
                     title = "Sem conexão com o servidor",
                     subtitle = "Verifique o Tailscale ou a rede e tente novamente",
                     actionLabel = "Tentar novamente",
@@ -213,6 +250,8 @@ private fun LinityTasksWidgetContent(
 
             radar == null -> {
                 StatusCard(
+                    modifier = GlanceModifier.defaultWeight().fillMaxWidth(),
+                    isCompactHeight = isCompactHeight,
                     title = "Pronto para sincronizar",
                     subtitle = "Toque abaixo para buscar suas tarefas",
                     actionLabel = "Atualizar agora",
@@ -225,6 +264,8 @@ private fun LinityTasksWidgetContent(
 
             radar.items.isEmpty() -> {
                 StatusCard(
+                    modifier = GlanceModifier.defaultWeight().fillMaxWidth(),
+                    isCompactHeight = isCompactHeight,
                     title = "Tudo em dia!",
                     subtitle = "Nenhuma tarefa pendente no momento.",
                     actionLabel = "+ Nova tarefa",
@@ -499,6 +540,8 @@ private fun TaskRowCard(
 
 @Composable
 private fun StatusCard(
+    modifier: GlanceModifier,
+    isCompactHeight: Boolean,
     title: String,
     subtitle: String,
     actionLabel: String,
@@ -508,39 +551,40 @@ private fun StatusCard(
     onClick: androidx.glance.action.Action,
 ) {
     Column(
-        modifier = GlanceModifier
-            .fillMaxSize()
+        modifier = modifier
             .background(palette.card)
             .cornerRadius(16.dp)
-            .padding(14.dp)
+            .padding(horizontal = 14.dp, vertical = if (isCompactHeight) 8.dp else 14.dp)
             .clickable(onClick),
         verticalAlignment = Alignment.CenterVertically,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
             text = title,
-            maxLines = 2,
+            maxLines = 1,
             style = TextStyle(
                 color = ColorProvider(palette.onSurface),
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
             ),
         )
-        Spacer(modifier = GlanceModifier.height(4.dp))
-        Text(
-            text = subtitle,
-            maxLines = 2,
-            style = TextStyle(
-                color = ColorProvider(palette.onSurfaceVariant),
-                fontSize = 12.sp,
-            ),
-        )
-        Spacer(modifier = GlanceModifier.height(10.dp))
+        if (!isCompactHeight) {
+            Spacer(modifier = GlanceModifier.height(4.dp))
+            Text(
+                text = subtitle,
+                maxLines = 2,
+                style = TextStyle(
+                    color = ColorProvider(palette.onSurfaceVariant),
+                    fontSize = 12.sp,
+                ),
+            )
+        }
+        Spacer(modifier = GlanceModifier.height(if (isCompactHeight) 6.dp else 10.dp))
         Box(
             modifier = GlanceModifier
                 .background(accentWash)
                 .cornerRadius(10.dp)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = if (isCompactHeight) 4.dp else 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -573,7 +617,7 @@ class RefreshTasksWidgetAction : ActionCallback {
     ) {
         val appContext = context.applicationContext
         LinityWidgetRuntime.refresh(appContext) {
-            LinityTasksWidget().updateAll(appContext)
+            LinityTasksWidget.triggerRender(appContext)
         }
     }
 }
@@ -587,8 +631,20 @@ class CompleteTaskWidgetAction : ActionCallback {
         val taskId = parameters[TASK_ID_PARAM]?.takeIf { it.isNotBlank() } ?: return
         val appContext = context.applicationContext
         LinityWidgetRuntime.completeTask(appContext, taskId) {
-            LinityTasksWidget().updateAll(appContext)
+            LinityTasksWidget.triggerRender(appContext)
         }
+    }
+}
+
+class LinityWidgetRefreshWorker(
+    appContext: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        LinityWidgetRuntime.refresh(applicationContext) {
+            LinityTasksWidget.triggerRender(applicationContext)
+        }
+        return Result.success()
     }
 }
 
@@ -600,19 +656,14 @@ class LinityTasksWidgetReceiver : GlanceAppWidgetReceiver() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
     ) {
+        // super.onUpdate owns BroadcastReceiver.goAsync() for Glance; never call goAsync() again here.
         super.onUpdate(context, appWidgetManager, appWidgetIds)
-        val appContext = context.applicationContext
-        val pendingResult = goAsync()
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            try {
-                withTimeoutOrNull(20_000L) {
-                    LinityWidgetRuntime.refresh(appContext) {
-                        LinityTasksWidget().updateAll(appContext)
-                    }
-                }
-            } finally {
-                pendingResult.finish()
-            }
-        }
+        val request = OneTimeWorkRequestBuilder<LinityWidgetRefreshWorker>().build()
+        WorkManager.getInstance(context.applicationContext)
+            .enqueueUniqueWork(UNIQUE_REFRESH_WORK, ExistingWorkPolicy.KEEP, request)
+    }
+
+    companion object {
+        private const val UNIQUE_REFRESH_WORK = "linity_widget_refresh"
     }
 }
