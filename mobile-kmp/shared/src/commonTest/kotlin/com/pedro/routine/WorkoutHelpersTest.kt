@@ -35,6 +35,11 @@ class WorkoutHelpersTest {
         assertNull(parseDecimalWeight(""))
         assertNull(parseDecimalWeight("   "))
         assertNull(parseDecimalWeight("-10"))
+        assertNull(parseDecimalWeight("-0"))
+        assertNull(parseDecimalWeight("1f"))
+        assertNull(parseDecimalWeight("40d"))
+        assertNull(parseDecimalWeight("1e5"))
+        assertNull(parseDecimalWeight("0x1p4"))
         assertNull(parseDecimalWeight("abc"))
         assertNull(parseDecimalWeight("12,3,4"))
     }

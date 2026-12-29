@@ -23,6 +23,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -89,22 +91,31 @@ class MainActivity : ComponentActivity() {
 
     private fun handlePickedPdf(uri: Uri, target: PdfPickTarget, hint: String?) {
         val defaultName = if (target == PdfPickTarget.WORKOUT) "ficha-treino.pdf" else "horario.pdf"
-        val fileName = resolveFileName(uri) ?: defaultName
-        val bytes = runCatching {
-            contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        }.getOrNull() ?: return
+        appScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fileName = resolveFileName(uri) ?: defaultName
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("Arquivo PDF vazio ou inacessível.")
+                    fileName to bytes
+                }
+            }
+            loaded.onSuccess { (fileName, bytes) ->
+                when (target) {
+                    PdfPickTarget.TIMETABLE -> store.uploadPdfTimetable(
+                        pdfBytes = bytes,
+                        fileName = fileName,
+                        hint = hint,
+                    )
 
-        when (target) {
-            PdfPickTarget.TIMETABLE -> store.uploadPdfTimetable(
-                pdfBytes = bytes,
-                fileName = fileName,
-                hint = hint,
-            )
-
-            PdfPickTarget.WORKOUT -> store.uploadWorkoutPdf(
-                pdfBytes = bytes,
-                fileName = fileName,
-            )
+                    PdfPickTarget.WORKOUT -> store.uploadWorkoutPdf(
+                        pdfBytes = bytes,
+                        fileName = fileName,
+                    )
+                }
+            }.onFailure { err ->
+                store.showError("Não foi possível ler o PDF selecionado: ${err.message ?: "erro de leitura"}")
+            }
         }
     }
 

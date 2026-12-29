@@ -77,11 +77,7 @@ async fn post_import_workout_pdf(
 
     let bytes = pdf_bytes
         .ok_or_else(|| WorkoutApiError::BadRequest("campo multipart 'file' ausente".into()))?;
-    let preview = state
-        .service
-        .import_workout_pdf(&bytes, &filename)
-        .await
-        .map_err(|e| WorkoutApiError::BadRequest(e.to_string()))?;
+    let preview = state.service.import_workout_pdf(&bytes, &filename).await?;
     Ok(Json(serde_json::to_value(preview)?))
 }
 

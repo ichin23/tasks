@@ -20,6 +20,7 @@ import com.pedro.routine.model.WorkoutBlockAction
 import com.pedro.routine.model.WorkoutDashboardResponse
 import com.pedro.routine.model.WorkoutFinishSummary
 import com.pedro.routine.model.WorkoutSessionDetail
+import com.pedro.routine.model.WorkoutSessionStatus
 import com.pedro.routine.model.WorkoutSetLog
 import com.pedro.routine.model.durationMinutes
 import com.pedro.routine.model.shouldCompleteWholeTask
@@ -79,6 +80,8 @@ class InFlightGuard {
     fun release(key: String) {
         activeKeys.remove(key)
     }
+
+    fun isEmpty(): Boolean = activeKeys.isEmpty()
 }
 
 class RoutineStore(
@@ -92,6 +95,8 @@ class RoutineStore(
     private var sseJob: Job? = null
     private val inFlightBlocks = InFlightGuard()
     private val inFlightTasks = InFlightGuard()
+    private val inFlightWorkoutStart = InFlightGuard()
+    private val inFlightWorkoutSets = InFlightGuard()
 
     init {
         val cfg = _state.value.config
@@ -148,6 +153,10 @@ class RoutineStore(
         _state.update { it.copy(banner = null) }
     }
 
+    fun showError(message: String) {
+        _state.update { it.copy(banner = BannerFeedback(message = message, isError = true)) }
+    }
+
     fun refreshAll() {
         val client = apiClient ?: run {
             _state.update {
@@ -169,10 +178,10 @@ class RoutineStore(
                 val workouts = runCatching { client.workoutDashboard() }.getOrElse { _state.value.workoutDashboard }
                 val pdfProposal = ov.pendingProposals.firstOrNull { it.payload is ProposalPayload.PdfImport }
                 _state.update { current ->
-                    val refreshedActive = if (current.activeWorkoutSession != null && workouts?.activeSession != null) {
-                        workouts.activeSession
-                    } else {
-                        current.activeWorkoutSession
+                    val refreshedActive = when {
+                        current.activeWorkoutSession == null -> null
+                        !inFlightWorkoutSets.isEmpty() -> current.activeWorkoutSession
+                        else -> workouts?.activeSession
                     }
                     current.copy(
                         isLoading = false,
@@ -706,13 +715,14 @@ class RoutineStore(
         scope.launch {
             runCatching { client.workoutDashboard() }.onSuccess { dash ->
                 _state.update { current ->
+                    val refreshedActive = when {
+                        current.activeWorkoutSession == null -> null
+                        !inFlightWorkoutSets.isEmpty() -> current.activeWorkoutSession
+                        else -> dash.activeSession
+                    }
                     current.copy(
                         workoutDashboard = dash,
-                        activeWorkoutSession = if (current.activeWorkoutSession != null && dash.activeSession != null) {
-                            dash.activeSession
-                        } else {
-                            current.activeWorkoutSession
-                        },
+                        activeWorkoutSession = refreshedActive,
                     )
                 }
             }
@@ -827,6 +837,7 @@ class RoutineStore(
 
     fun startWorkoutSession(templateId: String, forceNew: Boolean = false) {
         val client = apiClient ?: return
+        if (!inFlightWorkoutStart.tryAcquire("start")) return
         scope.launch {
             try {
                 val detail = client.startWorkoutSession(templateId, forceNew)
@@ -842,6 +853,8 @@ class RoutineStore(
                 _state.update {
                     it.copy(banner = BannerFeedback("Erro ao iniciar treino: ${t.message}", isError = true))
                 }
+            } finally {
+                inFlightWorkoutStart.release("start")
             }
         }
     }
@@ -884,9 +897,9 @@ class RoutineStore(
             completed = completed,
         )
 
-        // Optimistic update on active or editing session
-        val prevActive = _state.value.activeWorkoutSession
-        val prevEditing = _state.value.editingCompletedSession
+        val setKey = "$sessionId:$exerciseId:$setNumber"
+        inFlightWorkoutSets.tryAcquire(setKey)
+        val wasEditing = _state.value.editingCompletedSession?.session?.id == sessionId
         _state.update { cur ->
             cur.copy(
                 activeWorkoutSession = cur.activeWorkoutSession
@@ -915,17 +928,28 @@ class RoutineStore(
                             ?: cur.editingCompletedSession,
                     )
                 }
-                if (prevEditing?.session?.id == sessionId) {
+                if (wasEditing) {
                     refreshWorkouts()
                 }
             } catch (t: Throwable) {
+                val serverTruth = runCatching { client.getWorkoutSession(sessionId) }.getOrNull()
                 _state.update { cur ->
                     cur.copy(
-                        activeWorkoutSession = prevActive ?: cur.activeWorkoutSession,
-                        editingCompletedSession = prevEditing ?: cur.editingCompletedSession,
+                        activeWorkoutSession = if (cur.activeWorkoutSession?.session?.id == sessionId && serverTruth != null) {
+                            serverTruth
+                        } else {
+                            cur.activeWorkoutSession
+                        },
+                        editingCompletedSession = if (cur.editingCompletedSession?.session?.id == sessionId && serverTruth != null) {
+                            serverTruth
+                        } else {
+                            cur.editingCompletedSession
+                        },
                         banner = BannerFeedback("Falha ao salvar série: ${t.message}", isError = true),
                     )
                 }
+            } finally {
+                inFlightWorkoutSets.release(setKey)
             }
         }
     }
@@ -968,8 +992,10 @@ class RoutineStore(
             try {
                 val updated = client.applyWorkoutBlockAction(sessionId, blockId, action, skipReason)
                 _state.update { cur ->
+                    val shouldUpdate = cur.activeWorkoutSession?.session?.id == sessionId &&
+                        updated.session.status == WorkoutSessionStatus.IN_PROGRESS
                     cur.copy(
-                        activeWorkoutSession = updated,
+                        activeWorkoutSession = if (shouldUpdate) updated else cur.activeWorkoutSession,
                         banner = if (action == WorkoutBlockAction.DEFER) {
                             BannerFeedback("Bloco movido para o final do treino.")
                         } else {

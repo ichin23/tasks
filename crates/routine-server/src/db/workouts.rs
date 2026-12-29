@@ -244,6 +244,16 @@ impl Database {
             0
         };
 
+        if let Some(hid) = linked_habit_id {
+            let habit_exists = sqlx::query("SELECT id FROM recurring_habits WHERE id = ?")
+                .bind(hid.to_string())
+                .fetch_optional(&mut *tx)
+                .await?;
+            if habit_exists.is_none() {
+                return Err(WorkoutDbError::NotFound(format!("hábito {hid}")).into());
+            }
+        }
+
         // Archive currently active programs
         sqlx::query("UPDATE workout_programs SET status = 'archived' WHERE status = 'active' AND id != ?")
             .bind(id.to_string())
@@ -292,7 +302,17 @@ impl Database {
             None => existing.current_template_order,
         };
         let new_habit = match linked_habit_id {
-            Some(h) => h,
+            Some(Some(hid)) => {
+                let habit_exists = sqlx::query("SELECT id FROM recurring_habits WHERE id = ?")
+                    .bind(hid.to_string())
+                    .fetch_optional(&self.pool)
+                    .await?;
+                if habit_exists.is_none() {
+                    return Err(WorkoutDbError::NotFound(format!("hábito {hid}")).into());
+                }
+                Some(hid)
+            }
+            Some(None) => None,
             None => existing.linked_habit_id,
         };
 
@@ -869,6 +889,19 @@ impl Database {
         skip_reason: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<WorkoutSessionDetail> {
+        let srow = sqlx::query("SELECT status FROM workout_sessions WHERE id = ?")
+            .bind(session_id.to_string())
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| WorkoutDbError::NotFound(format!("sessão {session_id}")))?;
+        let session_status = WorkoutSessionStatus::from_str(&srow.get::<String, _>("status"));
+        if session_status != WorkoutSessionStatus::InProgress {
+            return Err(WorkoutDbError::InvalidInput(
+                "Não é possível alterar blocos de um treino já encerrado.".into(),
+            )
+            .into());
+        }
+
         let brow = sqlx::query(
             "SELECT id FROM workout_session_blocks WHERE id = ? AND session_id = ?",
         )

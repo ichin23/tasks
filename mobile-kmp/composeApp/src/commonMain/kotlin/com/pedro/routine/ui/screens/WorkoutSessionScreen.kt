@@ -153,8 +153,10 @@ fun WorkoutSessionScreen(
 
     val elapsedSeconds = ((nowEpochMs - startedEpochMs) / 1000L).coerceAtLeast(0L)
     val restRemainingSeconds = computeRestRemainingSeconds(restEndsAtEpochMs, nowEpochMs)
-    if (restEndsAtEpochMs != null && restRemainingSeconds == 0L) {
-        restEndsAtEpochMs = null
+    LaunchedEffect(restEndsAtEpochMs, restRemainingSeconds) {
+        if (restEndsAtEpochMs != null && restRemainingSeconds == 0L) {
+            restEndsAtEpochMs = null
+        }
     }
 
     fun startRestCountdown() {
@@ -352,7 +354,12 @@ fun WorkoutSessionScreen(
                     ) {
                         ActiveBlockCard(
                             blockDetail = currentBlock,
-                            onOpenVideo = { url -> runCatching { uriHandler.openUri(url) } },
+                            onOpenVideo = { url ->
+                                val trimmed = url.trim()
+                                if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+                                    runCatching { uriHandler.openUri(trimmed) }
+                                }
+                            },
                             onUpsertSet = { exId, setNum, weight, reps, note, done ->
                                 inlineHint = null
                                 onUpsertSet(exId, setNum, weight, reps, note, done)
@@ -477,10 +484,11 @@ fun WorkoutSessionScreen(
                                 activeSheet = WorkoutOverlaySheet.PARTIAL_BLOCK_CONFIRM
                                 return@ExpressiveActionButton
                             }
-                            onBlockAction(currentBlock.block.id, WorkoutBlockAction.COMPLETE, null)
                             if (isLastPendingBlock) {
+                                // finishWorkoutSession atomically auto-completes any pending block with >= 1 set
                                 onFinishSession(false, "")
                             } else {
+                                onBlockAction(currentBlock.block.id, WorkoutBlockAction.COMPLETE, null)
                                 jumpToNextPendingAfter(currentBlock.block.id)
                             }
                         },
@@ -567,10 +575,10 @@ fun WorkoutSessionScreen(
                                 onContinueSets = { activeSheet = WorkoutOverlaySheet.NONE },
                                 onClosePartialBlock = {
                                     activeSheet = WorkoutOverlaySheet.NONE
-                                    onBlockAction(currentBlock.block.id, WorkoutBlockAction.COMPLETE, null)
                                     if (isLastPendingBlock) {
                                         onFinishSession(false, "")
                                     } else {
+                                        onBlockAction(currentBlock.block.id, WorkoutBlockAction.COMPLETE, null)
                                         jumpToNextPendingAfter(currentBlock.block.id)
                                     }
                                 },
@@ -747,18 +755,14 @@ private fun ExerciseSetLoggerSection(
         weightDrafts[setNum]?.let { return it }
         val logged = exDetail.sets.firstOrNull { it.setNumber == setNum }?.weightKg
         val prev = previousForSet(setNum)?.weightKg
-        val initial = (logged ?: prev)?.let { formatWeightKg(it) }.orEmpty()
-        weightDrafts[setNum] = initial
-        return initial
+        return (logged ?: prev)?.let { formatWeightKg(it) }.orEmpty()
     }
 
     fun getRepsInput(setNum: Int): String {
         repsDrafts[setNum]?.let { return it }
         val logged = exDetail.sets.firstOrNull { it.setNumber == setNum }?.reps
         val prev = previousForSet(setNum)?.reps
-        val initial = (logged ?: prev ?: defaultTargetReps)?.toString().orEmpty()
-        repsDrafts[setNum] = initial
-        return initial
+        return (logged ?: prev ?: defaultTargetReps)?.toString().orEmpty()
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -937,32 +941,73 @@ private fun ExerciseSetLoggerSection(
 
                     Spacer(Modifier.width(6.dp))
 
-                    TactileCheckbox(
-                        checked = isCompleted,
-                        accentColor = ext.success,
-                        onToggle = {
-                            val nextDone = !isCompleted
-                            val rawW = wStr.trim()
-                            val parsedW = if (rawW.isEmpty()) {
-                                null
-                            } else {
-                                parseDecimalWeight(rawW) ?: run {
-                                    onInvalidInput("Peso inválido na série $setNum (use números como 27,5 ou 40).")
-                                    return@TactileCheckbox
+                    val savedWStr = existingLog?.weightKg?.let { formatWeightKg(it) }.orEmpty()
+                    val savedRStr = existingLog?.reps?.toString().orEmpty()
+                    val hasUnsavedEdit = isCompleted && (wStr != savedWStr || rStr != savedRStr)
+
+                    if (hasUnsavedEdit) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(RoutineRadius.SM))
+                                .background(cs.primary)
+                                .clickable {
+                                    val rawW = wStr.trim()
+                                    val parsedW = if (rawW.isEmpty()) {
+                                        null
+                                    } else {
+                                        parseDecimalWeight(rawW) ?: run {
+                                            onInvalidInput("Peso inválido na série $setNum (use números como 27,5 ou 40).")
+                                            return@clickable
+                                        }
+                                    }
+                                    val rawR = rStr.trim()
+                                    val parsedR = if (rawR.isEmpty()) {
+                                        null
+                                    } else {
+                                        rawR.toIntOrNull()?.takeIf { it > 0 } ?: run {
+                                            onInvalidInput("Repetições inválidas na série $setNum.")
+                                            return@clickable
+                                        }
+                                    }
+                                    onUpsertSet(ex.id, setNum, parsedW, parsedR, exerciseNote, true)
                                 }
-                            }
-                            val rawR = rStr.trim()
-                            val parsedR = if (rawR.isEmpty()) {
-                                null
-                            } else {
-                                rawR.toIntOrNull()?.takeIf { it > 0 } ?: run {
-                                    onInvalidInput("Repetições inválidas na série $setNum.")
-                                    return@TactileCheckbox
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "Salvar",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = cs.onPrimary,
+                            )
+                        }
+                    } else {
+                        TactileCheckbox(
+                            checked = isCompleted,
+                            accentColor = ext.success,
+                            onToggle = {
+                                val nextDone = !isCompleted
+                                val rawW = wStr.trim()
+                                val parsedW = if (rawW.isEmpty()) {
+                                    null
+                                } else {
+                                    parseDecimalWeight(rawW) ?: run {
+                                        onInvalidInput("Peso inválido na série $setNum (use números como 27,5 ou 40).")
+                                        return@TactileCheckbox
+                                    }
                                 }
-                            }
-                            onUpsertSet(ex.id, setNum, parsedW, parsedR, exerciseNote, nextDone)
-                        },
-                    )
+                                val rawR = rStr.trim()
+                                val parsedR = if (rawR.isEmpty()) {
+                                    null
+                                } else {
+                                    rawR.toIntOrNull()?.takeIf { it > 0 } ?: run {
+                                        onInvalidInput("Repetições inválidas na série $setNum.")
+                                        return@TactileCheckbox
+                                    }
+                                }
+                                onUpsertSet(ex.id, setNum, parsedW, parsedR, exerciseNote, nextDone)
+                            },
+                        )
+                    }
 
                     if (setNum > prescribedSets && existingLog != null && !existingLog.id.startsWith("optimistic-")) {
                         Icon(
@@ -1002,13 +1047,40 @@ private fun ExerciseSetLoggerSection(
             }
 
             if (showNoteField) {
-                OutlinedTextField(
-                    value = exerciseNote,
-                    onValueChange = { exerciseNote = it },
-                    label = { Text("Nota (ex.: peso drop / sensação)") },
-                    singleLine = true,
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = exerciseNote,
+                        onValueChange = { exerciseNote = it },
+                        label = { Text("Nota (ex.: peso drop / sensação)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            val targetSet = exDetail.sets.firstOrNull { it.completed }
+                                ?: exDetail.sets.firstOrNull()
+                            val targetNum = targetSet?.setNumber ?: 1
+                            val targetW = targetSet?.weightKg
+                                ?: getWeightInput(targetNum).trim().takeIf { it.isNotEmpty() }?.let { parseDecimalWeight(it) }
+                            val targetR = targetSet?.reps
+                                ?: getRepsInput(targetNum).trim().toIntOrNull()?.takeIf { it > 0 }
+                            onUpsertSet(
+                                ex.id,
+                                targetNum,
+                                targetW,
+                                targetR,
+                                exerciseNote.trim(),
+                                targetSet?.completed ?: false,
+                            )
+                        },
+                    ) {
+                        Text("Salvar", color = cs.primary, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         } else {
             // Non-weighted fast check pills (Aquecimento / Tabata / Flexão / Cadeira Chinesa)

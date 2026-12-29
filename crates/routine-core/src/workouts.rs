@@ -597,6 +597,13 @@ pub fn infer_is_weighted(method: WorkoutMethod, display_name: &str, reps_text: &
         || reps_folded.contains("seg")
         || reps_folded.contains("tabata")
         || reps_folded.contains("mobilidade")
+        || reps_folded.ends_with(" s")
+        || (reps_folded.ends_with('s')
+            && reps_folded.len() > 1
+            && reps_folded[..reps_folded.len() - 1]
+                .trim()
+                .chars()
+                .all(|c| c.is_ascii_digit()))
     {
         return false;
     }
@@ -656,6 +663,11 @@ mod tests {
             WorkoutMethod::BiSet,
             "CADEIRA CHINESA",
             "1 min"
+        ));
+        assert!(!infer_is_weighted(
+            WorkoutMethod::BiSet,
+            "WALL SIT",
+            "45 s"
         ));
         assert!(!infer_is_weighted(
             WorkoutMethod::Warmup,

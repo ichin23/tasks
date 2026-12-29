@@ -1,5 +1,7 @@
 package com.pedro.routine.model
 
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
@@ -351,14 +353,25 @@ enum class ExerciseChartMetric(val labelPt: String, val unitPt: String) {
 
 // ---------------- Pure Workout Helpers ----------------
 
+private val STRICT_DECIMAL_WEIGHT_REGEX = Regex("^\\d+(?:[.,]\\d+)?$")
+
 fun parseDecimalWeight(input: String): Double? {
     val trimmed = input.trim()
-    if (trimmed.isEmpty()) return null
-    val normalized = trimmed.replace(',', '.')
-    if (normalized.count { it == '.' } > 1) return null
-    val parsed = normalized.toDoubleOrNull() ?: return null
+    if (!STRICT_DECIMAL_WEIGHT_REGEX.matches(trimmed)) return null
+    val parsed = trimmed.replace(',', '.').toDoubleOrNull() ?: return null
     if (parsed.isNaN() || parsed.isInfinite() || parsed < 0.0) return null
     return parsed
+}
+
+fun formatLocalSessionDate(isoTimestamp: String): String {
+    val instant = parseInstantOrNull(isoTimestamp)
+    if (instant != null) {
+        val d = instant.toLocalDateTime(TimeZone.currentSystemDefault()).date
+        val dd = d.dayOfMonth.toString().padStart(2, '0')
+        val mm = d.monthNumber.toString().padStart(2, '0')
+        return "$dd/$mm"
+    }
+    return formatShortSessionDate(isoTimestamp.take(10))
 }
 
 fun formatWeightKg(weight: Double): String {

@@ -65,6 +65,7 @@ import com.pedro.routine.model.WorkoutSession
 import com.pedro.routine.model.WorkoutSessionDetail
 import com.pedro.routine.model.WorkoutTemplate
 import com.pedro.routine.model.extractChartSeries
+import com.pedro.routine.model.formatLocalSessionDate
 import com.pedro.routine.model.formatShortSessionDate
 import com.pedro.routine.model.formatWeightKg
 import com.pedro.routine.model.parseDecimalWeight
@@ -81,6 +82,7 @@ import kotlin.math.roundToInt
 @Composable
 fun WorkoutsTabContent(
     state: RoutineUiState,
+    platformBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
     onPickWorkoutPdf: () -> Unit,
     onActivateProgram: (programId: String, startTemplateOrder: Int, linkedHabitId: String?) -> Unit,
     onDeleteProgram: (programId: String) -> Unit,
@@ -479,6 +481,7 @@ fun WorkoutsTabContent(
 
         // Exercise Progression Bottom Sheet Overlay
         state.selectedExerciseHistory?.let { hist ->
+            platformBackHandler(true) { onCloseExerciseHistory() }
             ExerciseProgressionSheetOverlay(
                 history = hist,
                 onDismiss = onCloseExerciseHistory,
@@ -487,6 +490,7 @@ fun WorkoutsTabContent(
 
         // Completed Session Detail / Edit / Delete Sheet Overlay
         state.editingCompletedSession?.let { editing ->
+            platformBackHandler(true) { onCloseEditingSession() }
             CompletedSessionEditSheetOverlay(
                 sessionDetail = editing,
                 onDismiss = onCloseEditingSession,
@@ -791,7 +795,7 @@ private fun RecentSessionCard(
     val cs = MaterialTheme.colorScheme
     val ext = LocalRoutineColors.current
     val full = session.totalBlocks > 0 && session.skippedBlocks == 0 && session.completedBlocks == session.totalBlocks
-    val dateShort = formatShortSessionDate(session.startedAt.take(10))
+    val dateShort = formatLocalSessionDate(session.startedAt)
 
     Row(
         modifier = Modifier
@@ -1227,6 +1231,7 @@ private fun CompletedSessionEditSheetOverlay(
 
     val weightInputs = remember(sessionDetail.session.id) { mutableStateMapOf<String, String>() }
     val repsInputs = remember(sessionDetail.session.id) { mutableStateMapOf<String, String>() }
+    val noteInputs = remember(sessionDetail.session.id) { mutableStateMapOf<String, String>() }
 
     Box(
         modifier = Modifier
@@ -1257,7 +1262,7 @@ private fun CompletedSessionEditSheetOverlay(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "${formatShortSessionDate(sessionDetail.session.startedAt.take(10))} · ${sessionDetail.session.title}",
+                        text = "${formatLocalSessionDate(sessionDetail.session.startedAt)} · ${sessionDetail.session.title}",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                     )
@@ -1288,54 +1293,68 @@ private fun CompletedSessionEditSheetOverlay(
                             )
                             ed.sets.forEach { set ->
                                 val key = "${ed.exercise.id}:${set.setNumber}"
-                                val wVal = weightInputs.getOrPut(key) {
-                                    set.weightKg?.let { formatWeightKg(it) }.orEmpty()
-                                }
-                                val rVal = repsInputs.getOrPut(key) {
-                                    set.reps?.toString().orEmpty()
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = "#${set.setNumber}",
-                                        style = MaterialTheme.typography.labelMedium.tabularMono(ext.monoFont),
-                                        modifier = Modifier.width(24.dp),
-                                    )
-                                    EditMiniBox(
-                                        value = wVal,
-                                        onValueChange = { weightInputs[key] = it },
-                                        placeholder = "kg",
-                                        keyboardType = KeyboardType.Decimal,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    EditMiniBox(
-                                        value = rVal,
-                                        onValueChange = { repsInputs[key] = it.filter { ch -> ch.isDigit() } },
-                                        placeholder = "reps",
-                                        keyboardType = KeyboardType.Number,
-                                        modifier = Modifier.weight(0.8f),
-                                    )
-                                    TextButton(
-                                        onClick = {
-                                            val pw = if (wVal.isBlank()) {
-                                                null
-                                            } else {
-                                                parseDecimalWeight(wVal) ?: run {
-                                                    feedbackError = "Peso inválido em ${ed.exercise.displayName} #${set.setNumber}."
-                                                    return@TextButton
-                                                }
-                                            }
-                                            val pr = rVal.trim().toIntOrNull()
-                                            feedbackError = null
-                                            onSaveSet(ed.exercise.id, set.setNumber, pw, pr, set.note, set.completed)
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                val wVal = weightInputs[key] ?: set.weightKg?.let { formatWeightKg(it) }.orEmpty()
+                                val rVal = repsInputs[key] ?: set.reps?.toString().orEmpty()
+                                val nVal = noteInputs[key] ?: set.note
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Text("Salvar", color = cs.primary, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = "#${set.setNumber}",
+                                            style = MaterialTheme.typography.labelMedium.tabularMono(ext.monoFont),
+                                            modifier = Modifier.width(24.dp),
+                                        )
+                                        EditMiniBox(
+                                            value = wVal,
+                                            onValueChange = { weightInputs[key] = it },
+                                            placeholder = "kg",
+                                            keyboardType = KeyboardType.Decimal,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        EditMiniBox(
+                                            value = rVal,
+                                            onValueChange = { repsInputs[key] = it.filter { ch -> ch.isDigit() } },
+                                            placeholder = "reps",
+                                            keyboardType = KeyboardType.Number,
+                                            modifier = Modifier.weight(0.8f),
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                val pw = if (wVal.isBlank()) {
+                                                    null
+                                                } else {
+                                                    parseDecimalWeight(wVal) ?: run {
+                                                        feedbackError = "Peso inválido em ${ed.exercise.displayName} #${set.setNumber}."
+                                                        return@TextButton
+                                                    }
+                                                }
+                                                val rawR = rVal.trim()
+                                                val pr = if (rawR.isEmpty()) {
+                                                    null
+                                                } else {
+                                                    rawR.toIntOrNull()?.takeIf { it > 0 } ?: run {
+                                                        feedbackError = "Repetições inválidas em ${ed.exercise.displayName} #${set.setNumber} (deve ser > 0)."
+                                                        return@TextButton
+                                                    }
+                                                }
+                                                feedbackError = null
+                                                onSaveSet(ed.exercise.id, set.setNumber, pw, pr, nVal.trim(), set.completed)
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        ) {
+                                            Text("Salvar", color = cs.primary, fontWeight = FontWeight.Bold)
+                                        }
                                     }
+                                    EditMiniBox(
+                                        value = nVal,
+                                        onValueChange = { noteInputs[key] = it },
+                                        placeholder = "Nota opcional...",
+                                        keyboardType = KeyboardType.Text,
+                                        modifier = Modifier.fillMaxWidth().padding(start = 32.dp),
+                                    )
                                 }
                             }
                         }

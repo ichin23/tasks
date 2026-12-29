@@ -685,6 +685,22 @@ fn fold_upper(s: &str) -> String {
         .collect()
 }
 
+fn is_valid_youtube_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_lower = host.to_ascii_lowercase();
+    host_lower == "youtu.be"
+        || host_lower == "youtube.com"
+        || host_lower.ends_with(".youtube.com")
+}
+
 fn extract_page_links(doc: &Document, page_id: ObjectId) -> Vec<LinkAnnot> {
     let mut out = Vec::new();
     let Ok(page_dict) = doc.get_dictionary(page_id) else {
@@ -743,8 +759,7 @@ fn extract_page_links(doc: &Document, page_id: ObjectId) -> Vec<LinkAnnot> {
                 _ => None,
             });
         if let Some(url) = uri {
-            let lower = url.to_lowercase();
-            if lower.contains("youtube.com") || lower.contains("youtu.be") {
+            if is_valid_youtube_url(&url) {
                 out.push(LinkAnnot {
                     x_min: r0.min(r2),
                     y_min: r1.min(r3),
@@ -1276,12 +1291,13 @@ pub fn parse_time_hibrido_pdf(
                 let zone_lines_refs: Vec<&TextLine> = if row.len() > 1 {
                     // Partition raw spans by x_min BEFORE line grouping so wide left-column
                     // prescriptions never merge into the right column's block.
+                    let x_lo_check = if col_idx == 0 { f32::NEG_INFINITY } else { zx_min };
                     let col_spans: Vec<TextSpan> = spans
                         .iter()
                         .filter(|sp| {
                             sp.y < row_top_y - 4.0
                                 && sp.y >= row_bottom_y
-                                && sp.x_min >= zx_min - 5.0
+                                && sp.x_min >= x_lo_check
                                 && sp.x_min < zx_max
                         })
                         .cloned()
@@ -1761,6 +1777,17 @@ mod tests {
         let err = parse_time_hibrido_pdf(b"not a pdf at all", "bad.pdf").unwrap_err();
         let msg = err.to_string().to_lowercase();
         assert!(msg.contains("pdf"), "expected clear pdf error, got: {msg}");
+    }
+
+    #[test]
+    fn test_youtube_url_validation_rejects_malicious_schemes_and_hosts() {
+        assert!(is_valid_youtube_url("https://youtu.be/abc123"));
+        assert!(is_valid_youtube_url("https://www.youtube.com/watch?v=abc123"));
+        assert!(is_valid_youtube_url("http://m.youtube.com/shorts/abc"));
+        assert!(!is_valid_youtube_url("javascript:alert(1)//youtube.com"));
+        assert!(!is_valid_youtube_url("https://evil.example/?r=youtube.com"));
+        assert!(!is_valid_youtube_url("https://notyoutube.com/watch?v=1"));
+        assert!(!is_valid_youtube_url("file:///etc/passwd#youtu.be"));
     }
 
     #[test]

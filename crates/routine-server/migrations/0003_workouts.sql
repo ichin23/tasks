@@ -64,6 +64,8 @@ CREATE TABLE IF NOT EXISTS workout_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_workout_sessions_status_started
     ON workout_sessions(status, started_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_workout_sessions_single_in_progress
+    ON workout_sessions(status) WHERE status = 'in_progress';
 
 CREATE TABLE IF NOT EXISTS workout_session_blocks (
     id TEXT PRIMARY KEY NOT NULL,

@@ -217,6 +217,7 @@ fun RoutineApp(
                             state = state,
                             initialTab = plansInitialTab,
                             focusedProjectId = focusedProjectId,
+                            platformBackHandler = platformBackHandler,
                             onFocusedProjectConsumed = { focusedProjectId = null },
                             onCreateProject = { name, prio -> store.createProject(name, prio) },
                             onUpdateProjectPriority = { id, prio -> store.updateProjectPriority(id, prio) },
@@ -281,28 +282,6 @@ fun RoutineApp(
                     onSelect = { destination = it },
                     onQuickAdd = { showQuickAdd = true },
                 )
-            }
-
-            // Contextual feedback banner with Undo
-            AnimatedVisibility(
-                visible = state.banner != null,
-                enter = fadeIn() + slideInVertically { -it },
-                exit = fadeOut() + slideOutVertically { -it },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                state.banner?.let { banner ->
-                    FeedbackBannerBar(
-                        banner = banner,
-                        onUndo = {
-                            store.undoLastChange()
-                            store.dismissBanner()
-                        },
-                        onDismiss = { store.dismissBanner() },
-                    )
-                }
             }
 
             // Full-screen Focus Session Overlay (snapshot-backed so SSE reschedules never drop active focus)
@@ -370,6 +349,28 @@ fun RoutineApp(
                     },
                     onDismissFinishSummary = { store.dismissWorkoutFinishSummary() },
                 )
+            }
+
+            // Contextual feedback banner with Undo (rendered ABOVE full-screen overlays so mid-workout errors/toasts are visible)
+            AnimatedVisibility(
+                visible = state.banner != null,
+                enter = fadeIn() + slideInVertically { -it },
+                exit = fadeOut() + slideOutVertically { -it },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                state.banner?.let { banner ->
+                    FeedbackBannerBar(
+                        banner = banner,
+                        onUndo = {
+                            store.undoLastChange()
+                            store.dismissBanner()
+                        },
+                        onDismiss = { store.dismissBanner() },
+                    )
+                }
             }
 
             if (showQuickAdd) {

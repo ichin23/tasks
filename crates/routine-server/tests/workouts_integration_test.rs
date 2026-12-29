@@ -935,3 +935,165 @@ async fn test_agent_workout_tools_return_status_and_exercise_history() {
         hist_res.1
     );
 }
+
+#[tokio::test]
+async fn test_finish_is_idempotent_and_rejects_block_actions_after_finish() {
+    let (app, service, _) = setup_app().await;
+    let habit = insert_academia_habit(&service).await;
+    let pdf = build_synthetic_workout_pdf();
+    let (_, preview_val) = upload_workout_pdf(&app, &pdf).await;
+    let preview: WorkoutProgramPreview = serde_json::from_value(preview_val).unwrap();
+    send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/workouts/programs/{}/activate", preview.program.id),
+        Some(json!({ "start_template_order": 0, "linked_habit_id": habit.id })),
+    )
+    .await;
+
+    let tid = preview.templates[0].id;
+    let (_, sv) = send_json(
+        &app,
+        "POST",
+        "/api/v1/workouts/sessions",
+        Some(json!({ "template_id": tid })),
+    )
+    .await;
+    let session: WorkoutSessionDetail = serde_json::from_value(sv).unwrap();
+    let b1 = session.blocks[0].block.id;
+    let ex1 = session.blocks[0].exercises[0].exercise.id;
+
+    send_json(
+        &app,
+        "PUT",
+        &format!("/api/v1/workouts/sessions/{}/sets", session.session.id),
+        Some(json!({
+            "session_exercise_id": ex1,
+            "set_number": 1,
+            "weight_kg": 40.0,
+            "reps": 10,
+            "completed": true
+        })),
+    )
+    .await;
+
+    // First finish succeeds and creates 1 ad-hoc TimeBlock
+    let (st1, f1v) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/workouts/sessions/{}/finish", session.session.id),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st1, StatusCode::OK);
+    let f1: WorkoutFinishSummary = serde_json::from_value(f1v).unwrap();
+    let blocks_after_1 = service.db.list_time_blocks().await.unwrap().len();
+
+    // Second finish call must be idempotent (no duplicate TimeBlock, same linked_time_block_id)
+    let (st2, f2v) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/workouts/sessions/{}/finish", session.session.id),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK);
+    let f2: WorkoutFinishSummary = serde_json::from_value(f2v).unwrap();
+    assert_eq!(f1.session.linked_time_block_id, f2.session.linked_time_block_id);
+    assert_eq!(service.db.list_time_blocks().await.unwrap().len(), blocks_after_1);
+
+    // Block mutation after finish must be rejected (400)
+    let (blk_st, _) = send_json(
+        &app,
+        "PATCH",
+        &format!("/api/v1/workouts/sessions/{}/blocks/{}", session.session.id, b1),
+        Some(json!({ "action": "reopen" })),
+    )
+    .await;
+    assert_eq!(blk_st, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_midnight_crossing_sunday_workout_reconciles_sunday_week_quota() {
+    let (_, service, _) = setup_app().await;
+    let habit = insert_academia_habit(&service).await;
+    let pdf = build_synthetic_workout_pdf();
+    let preview = service.import_workout_pdf(&pdf, "ficha.pdf").await.unwrap();
+    service
+        .activate_workout_program(
+            preview.program.id,
+            ActivateProgramRequest {
+                start_template_order: Some(0),
+                linked_habit_id: Some(habit.id),
+            },
+        )
+        .await
+        .unwrap();
+
+    // Started Sat 2026-12-26 23:30 BRT (2026-12-27 02:30 UTC), finished Sun 2026-12-27 00:30 BRT (03:30 UTC)
+    let sat_late = Utc.with_ymd_and_hms(2026, 12, 27, 2, 30, 0).unwrap();
+    let sun_early = Utc.with_ymd_and_hms(2026, 12, 27, 3, 30, 0).unwrap();
+
+    let mon_block = TimeBlock {
+        id: Uuid::new_v4(),
+        kind: BlockKind::Habit,
+        ref_id: Some(habit.id),
+        course_id: None,
+        title: "Academia".into(),
+        start_at: Utc.with_ymd_and_hms(2026, 12, 28, 13, 0, 0).unwrap(),
+        end_at: Utc.with_ymd_and_hms(2026, 12, 28, 14, 0, 0).unwrap(),
+        is_locked: false,
+        is_skipped: false,
+        absence_weight: 0,
+        status: BlockStatus::Planned,
+    };
+    let wed_block = TimeBlock {
+        id: Uuid::new_v4(),
+        start_at: Utc.with_ymd_and_hms(2026, 12, 30, 13, 0, 0).unwrap(),
+        end_at: Utc.with_ymd_and_hms(2026, 12, 30, 14, 0, 0).unwrap(),
+        ..mon_block.clone()
+    };
+    let fri_block = TimeBlock {
+        id: Uuid::new_v4(),
+        start_at: Utc.with_ymd_and_hms(2027, 1, 1, 13, 0, 0).unwrap(),
+        end_at: Utc.with_ymd_and_hms(2027, 1, 1, 14, 0, 0).unwrap(),
+        ..mon_block.clone()
+    };
+    for b in [&mon_block, &wed_block, &fri_block] {
+        service.db.insert_time_block(b).await.unwrap();
+    }
+
+    let session = service
+        .db
+        .create_workout_session_from_template(preview.templates[0].id, sat_late)
+        .await
+        .unwrap();
+    service
+        .finish_workout_session_at(session.session.id, FinishSessionRequest::default(), sun_early)
+        .await
+        .unwrap();
+
+    let blocks = service.db.list_time_blocks().await.unwrap();
+    assert!(
+        !blocks.iter().any(|b| b.id == fri_block.id),
+        "excess Friday block should be pruned even when workout crossed midnight into Sunday"
+    );
+}
+
+#[tokio::test]
+async fn test_invalid_linked_habit_id_returns_404_instead_of_500() {
+    let (app, _, _) = setup_app().await;
+    let pdf = build_synthetic_workout_pdf();
+    let (_, preview_val) = upload_workout_pdf(&app, &pdf).await;
+    let preview: WorkoutProgramPreview = serde_json::from_value(preview_val).unwrap();
+    let bogus_habit = Uuid::new_v4();
+
+    let (act_st, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/workouts/programs/{}/activate", preview.program.id),
+        Some(json!({ "start_template_order": 0, "linked_habit_id": bogus_habit })),
+    )
+    .await;
+    assert_eq!(act_st, StatusCode::NOT_FOUND);
+}

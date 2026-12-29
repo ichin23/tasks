@@ -80,6 +80,7 @@ fun ProjectsAndCoursesScreen(
     state: RoutineUiState,
     initialTab: Int = 0,
     focusedProjectId: String? = null,
+    platformBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
     onFocusedProjectConsumed: () -> Unit = {},
     onCreateProject: (String, Priority) -> Unit,
     onUpdateProjectPriority: (String, Priority) -> Unit,
@@ -162,6 +163,7 @@ fun ProjectsAndCoursesScreen(
 
             else -> WorkoutsTabContent(
                 state = state,
+                platformBackHandler = platformBackHandler,
                 onPickWorkoutPdf = onPickWorkoutPdf,
                 onActivateProgram = onActivateWorkoutProgram,
                 onDeleteProgram = onDeleteWorkoutProgram,

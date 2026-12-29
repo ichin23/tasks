@@ -97,6 +97,7 @@ impl RoutineService {
         let owned_name = filename.to_string();
         let parsed = tokio::task::spawn_blocking(move || {
             parse_time_hibrido_pdf(&owned_bytes, &owned_name)
+                .map_err(|e| anyhow::Error::new(WorkoutDbError::InvalidInput(e.to_string())))
         })
         .await??;
 
@@ -182,10 +183,21 @@ impl RoutineService {
                 )
                 .await?;
         }
-        let detail = self
+        let detail = match self
             .db
             .create_workout_session_from_template(req.template_id, Utc::now())
-            .await?;
+            .await
+        {
+            Ok(d) => d,
+            Err(err) if !req.force_new => {
+                // Handle concurrent start race blocked by partial unique index on in_progress
+                if let Some(existing) = self.db.get_active_workout_session().await? {
+                    return Ok(existing);
+                }
+                return Err(err);
+            }
+            Err(err) => return Err(err),
+        };
         self.emit(SseEvent::ScheduleUpdated {
             changeset_id: None,
             summary_pt: format!("Treino iniciado: {}", detail.session.title),
@@ -256,18 +268,75 @@ impl RoutineService {
             .await?
             .ok_or_else(|| WorkoutDbError::NotFound(format!("sessão {session_id}")))?;
 
-        let mut linked_time_block_id: Option<Uuid> = None;
-        let mut linked_time_block_created = false;
-        let mut linked_habit_completed = false;
-        let mut linked_habit_name: Option<String> = None;
-
         let active_program = if let Some(pid) = existing.session.program_id {
             self.db.get_workout_program(pid).await?
         } else {
             self.db.get_active_workout_program().await?
         };
 
-        // 1. Reconcile linked habit TimeBlock on completion
+        // Guard idempotency: never duplicate ad-hoc TimeBlocks or mutate an already-finished session
+        if existing.session.status != WorkoutSessionStatus::InProgress {
+            if existing.session.status == WorkoutSessionStatus::Completed && !req.abandon {
+                let s = existing.session;
+                let weekly_target = self.resolve_weekly_target(active_program.as_ref()).await?;
+                let ref_time = s.finished_at.unwrap_or(finished_at);
+                let consistency = self
+                    .db
+                    .compute_workout_consistency(
+                        ref_time,
+                        self.config.local_tz_offset_minutes,
+                        weekly_target,
+                    )
+                    .await?;
+                let duration_minutes = ((ref_time - s.started_at).num_seconds().max(60) / 60) as u32;
+                let is_full_completion = s.total_blocks > 0
+                    && s.skipped_blocks == 0
+                    && s.completed_blocks == s.total_blocks;
+                let linked_habit_name = match active_program.as_ref().and_then(|p| p.linked_habit_id) {
+                    Some(hid) => self
+                        .db
+                        .list_habits()
+                        .await?
+                        .into_iter()
+                        .find(|h| h.id == hid)
+                        .map(|h| h.name),
+                    None => None,
+                };
+                return Ok(WorkoutFinishSummary {
+                    linked_habit_completed: s.linked_time_block_id.is_some(),
+                    linked_habit_name,
+                    session: s,
+                    is_full_completion,
+                    duration_minutes,
+                    workouts_this_week: consistency.workouts_this_week,
+                    weekly_target: consistency.weekly_target,
+                    full_completion_streak: consistency.full_completion_streak,
+                    next_workout_label: None,
+                });
+            }
+            return Err(WorkoutDbError::InvalidInput(
+                "Esta sessão de treino já foi encerrada.".into(),
+            )
+            .into());
+        }
+
+        let mut linked_habit_completed = false;
+        let mut linked_habit_name: Option<String> = None;
+
+        // 1. Finalize session FIRST so a DB failure never leaves orphan TimeBlocks
+        let mut session = self
+            .db
+            .complete_or_abandon_workout_session(
+                session_id,
+                req.abandon,
+                &req.notes,
+                finished_at,
+                None,
+                false,
+            )
+            .await?;
+
+        // 2. Reconcile linked habit TimeBlock on completion and attach link
         if !req.abandon {
             if let Some(ref prog) = active_program {
                 if let Some(habit_id) = prog.linked_habit_id {
@@ -277,30 +346,26 @@ impl RoutineService {
                         let (tb_id, created) = self
                             .reconcile_habit_block_on_finish(
                                 &habit,
-                                existing.session.started_at,
+                                session.started_at,
                                 finished_at,
                             )
                             .await?;
-                        linked_time_block_id = Some(tb_id);
-                        linked_time_block_created = created;
                         linked_habit_completed = true;
+                        session = self
+                            .db
+                            .complete_or_abandon_workout_session(
+                                session_id,
+                                false,
+                                &req.notes,
+                                finished_at,
+                                Some(tb_id),
+                                created,
+                            )
+                            .await?;
                     }
                 }
             }
         }
-
-        // 2. Finalize session + recompute PRs/aggregates
-        let session = self
-            .db
-            .complete_or_abandon_workout_session(
-                session_id,
-                req.abandon,
-                &req.notes,
-                finished_at,
-                linked_time_block_id,
-                linked_time_block_created,
-            )
-            .await?;
 
         // 3. Advance program cursor if completed (not abandoned)
         let mut next_workout_label: Option<String> = None;
@@ -428,7 +493,14 @@ impl RoutineService {
             if b.is_skipped || b.kind != BlockKind::Habit || b.ref_id != Some(habit.id) {
                 continue;
             }
-            let b_date = b.start_at.with_timezone(&offset).date_naive();
+            // Bucket completed blocks by end_at so a midnight-crossing workout finished on Sunday
+            // counts in Sunday's Sunday-first week (matching compute_workout_consistency).
+            let ref_ts = if b.status == BlockStatus::Completed {
+                b.end_at
+            } else {
+                b.start_at
+            };
+            let b_date = ref_ts.with_timezone(&offset).date_naive();
             if b_date < week_start_date || b_date >= week_end_date {
                 continue;
             }
