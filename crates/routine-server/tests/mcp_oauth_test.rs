@@ -529,8 +529,8 @@ async fn authorize_validates_pkce_resource_and_escapes_xss_with_dynamic_csp() {
     assert_eq!(resp.headers()["cache-control"], "no-store");
     let csp = resp.headers()["content-security-policy"].to_str().unwrap();
     assert!(
-        csp.contains("form-action 'self' https://chatgpt.com"),
-        "unexpected CSP: {csp}"
+        csp.contains("form-action 'self' https://chatgpt.com https:"),
+        "CSP must allow multi-hop HTTPS OAuth callback redirect chains in Chromium; got: {csp}"
     );
     let csrf = extract_csrf_cookie(&resp);
     assert!(!csrf.is_empty());

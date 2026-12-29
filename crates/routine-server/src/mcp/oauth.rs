@@ -660,7 +660,7 @@ button{{flex:1;padding:11px 14px;border-radius:10px;border:0;font-size:.95rem;fo
     resp.headers_mut()
         .insert("x-frame-options", HeaderValue::from_static("DENY"));
     let csp = format!(
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' {redirect_origin}"
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self' {redirect_origin} https:"
     );
     if let Ok(val) = HeaderValue::from_str(&csp) {
         resp.headers_mut().insert(CONTENT_SECURITY_POLICY, val);
