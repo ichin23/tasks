@@ -11,21 +11,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,28 +39,44 @@ import androidx.compose.ui.unit.dp
 import com.pedro.routine.model.BlockKind
 import com.pedro.routine.model.BlockStatus
 import com.pedro.routine.model.PendingProposal
+import com.pedro.routine.model.Priority
+import com.pedro.routine.model.ProjectStatus
 import com.pedro.routine.model.ProposalPayload
 import com.pedro.routine.model.TimeBlock
+import com.pedro.routine.model.computeHabitWeekProgress
+import com.pedro.routine.model.computeProjectProgress
+import com.pedro.routine.model.computeTodaySummary
 import com.pedro.routine.model.durationMinutes
 import com.pedro.routine.model.formatDatePt
 import com.pedro.routine.model.formatDurationMinutes
 import com.pedro.routine.model.formatLocalTime
+import com.pedro.routine.model.greetingForHourPt
 import com.pedro.routine.model.localDate
 import com.pedro.routine.model.nowInstant
 import com.pedro.routine.model.parseInstantOrNull
+import com.pedro.routine.model.sundayWeekDates
 import com.pedro.routine.model.todayLocal
 import com.pedro.routine.state.ConnectionStatus
 import com.pedro.routine.state.RoutineUiState
+import com.pedro.routine.ui.theme.BlockDetailBottomSheet
+import com.pedro.routine.ui.theme.CompactProgressRing
 import com.pedro.routine.ui.theme.ExpressiveActionButton
+import com.pedro.routine.ui.theme.HabitFrequencyDots
 import com.pedro.routine.ui.theme.LocalRoutineColors
 import com.pedro.routine.ui.theme.RoutineIcons
 import com.pedro.routine.ui.theme.RoutineRadius
-import com.pedro.routine.ui.theme.TimelineMarker
+import com.pedro.routine.ui.theme.SegmentedProgressBar
+import com.pedro.routine.ui.theme.TactileCircleIconButton
+import com.pedro.routine.ui.theme.TactileScheduleCard
 import com.pedro.routine.ui.theme.WavyProgressBar
-import com.pedro.routine.ui.theme.blockKindAccent
-import com.pedro.routine.ui.theme.neumorphicHeroPrimary
+import com.pedro.routine.ui.theme.blockColorSpec
 import com.pedro.routine.ui.theme.neumorphicHeroTertiary
-import com.pedro.routine.ui.theme.neumorphicRaised
+import com.pedro.routine.ui.theme.tactileCard
+import com.pedro.routine.ui.theme.tactileHeroCard
+import com.pedro.routine.ui.theme.tabularMono
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+import kotlin.math.roundToInt
 
 @Composable
 fun TodayScreen(
@@ -64,60 +84,100 @@ fun TodayScreen(
     onRefresh: () -> Unit,
     onUndo: () -> Unit,
     onReschedule: () -> Unit,
-    onMarkBlockDone: (TimeBlock) -> Unit,
-    onReportBlockDelay: (TimeBlock) -> Unit,
+    onCompleteBlockSession: (TimeBlock, Int, Boolean?) -> Unit,
+    onReportBlockDelay: (TimeBlock, Int) -> Unit,
     onToggleBlockLock: (TimeBlock) -> Unit,
+    onStartFocus: (TimeBlock) -> Unit,
     onApproveProposal: (PendingProposal) -> Unit,
     onRejectProposal: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenCoursesPdf: () -> Unit,
+    onOpenProject: (String) -> Unit,
+    onOpenPlansTab: (Int) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalRoutineColors.current
-    val today = todayLocal()
     val now = nowInstant()
+    val localNow = now.toLocalDateTime(TimeZone.currentSystemDefault())
+    val today = todayLocal()
+    val weekDates = remember(today) { sundayWeekDates(today) }
 
-    val todayBlocks = state.overview?.blocks
-        .orEmpty()
-        .filter { it.localDate() == today && !it.isSkipped }
-        .sortedBy { it.startAt }
+    val allBlocks = state.overview?.blocks.orEmpty()
+    val allTasks = state.overview?.tasks.orEmpty()
+    val allProjects = state.overview?.projects.orEmpty()
+    val tasksById = remember(allTasks) { allTasks.associateBy { it.id } }
+    val projectsById = remember(allProjects) { allProjects.associateBy { it.id } }
+    val tasksByProject = remember(allTasks) { allTasks.groupBy { it.projectId } }
 
-    val focusBlock = todayBlocks.firstOrNull { block ->
-        val start = parseInstantOrNull(block.startAt)
-        val end = parseInstantOrNull(block.endAt)
-        block.status != BlockStatus.COMPLETED &&
-            block.kind != BlockKind.SLEEP &&
-            start != null && end != null &&
-            end >= now
-    } ?: todayBlocks.firstOrNull { it.status != BlockStatus.COMPLETED && it.kind != BlockKind.SLEEP }
+    val todayBlocks = remember(allBlocks, today, state.config.hideSleepInWeek) {
+        allBlocks
+            .filter { it.localDate() == today && !it.isSkipped }
+            .filter { !state.config.hideSleepInWeek || it.kind != BlockKind.SLEEP }
+            .sortedBy { it.startAt }
+    }
+
+    val focusBlock = remember(todayBlocks, now) {
+        todayBlocks.firstOrNull { block ->
+            val start = parseInstantOrNull(block.startAt)
+            val end = parseInstantOrNull(block.endAt)
+            block.status != BlockStatus.COMPLETED &&
+                block.kind != BlockKind.SLEEP &&
+                start != null && end != null &&
+                end >= now
+        } ?: todayBlocks.firstOrNull { it.status != BlockStatus.COMPLETED && it.kind != BlockKind.SLEEP }
+    }
+
+    val todaySummary = remember(allBlocks, today) {
+        computeTodaySummary(allBlocks, today, includeSleep = false)
+    }
+
+    val projectSummaries = remember(allProjects, tasksByProject) {
+        allProjects
+            .filter { it.status == ProjectStatus.ACTIVE }
+            .sortedByDescending { it.priority.level }
+            .map { proj -> computeProjectProgress(proj, tasksByProject[proj.id].orEmpty()) }
+    }
+
+    val primaryHabitProgress = remember(state.overview?.habits, allBlocks, weekDates) {
+        state.overview?.habits
+            ?.firstOrNull { it.active }
+            ?.let { habit -> computeHabitWeekProgress(habit, allBlocks, weekDates) }
+    }
+
+    val tightestCourse = remember(state.overview?.courses) {
+        state.overview?.courses?.minByOrNull { it.budget.remainingSafe }
+    }
 
     val proposals = state.overview?.pendingProposals.orEmpty()
     val canUndo = state.overview?.recentChangesets?.any { !it.reverted } == true
 
+    var inspectingBlock by remember { mutableStateOf<TimeBlock?>(null) }
+
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // Header: direct date headline, zero eyebrow/kicker
+        // 1. Contextual Greeting + Live Status + Header Controls
         item(key = "header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = formatDatePt(today),
-                        style = MaterialTheme.typography.headlineSmall,
+                        text = greetingForHourPt(localNow.hour),
+                        style = MaterialTheme.typography.headlineMedium,
                         color = cs.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.height(4.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         val dotColor = when (state.connectionStatus) {
                             ConnectionStatus.ONLINE -> ext.success
@@ -127,51 +187,58 @@ fun TodayScreen(
                         }
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .size(7.dp)
                                 .clip(CircleShape)
                                 .background(dotColor),
                         )
-                        val subtitle = when (state.connectionStatus) {
-                            ConnectionStatus.ONLINE -> "${todayBlocks.count { it.kind != BlockKind.SLEEP }} blocos hoje · sincronizado"
-                            ConnectionStatus.CONNECTING -> "Conectando ao servidor..."
-                            ConnectionStatus.OFFLINE -> "Servidor offline · toque em atualizar"
+                        val statusText = when (state.connectionStatus) {
+                            ConnectionStatus.ONLINE -> formatDatePt(today)
+                            ConnectionStatus.CONNECTING -> "Sincronizando..."
+                            ConnectionStatus.OFFLINE -> "Offline · toque para atualizar"
                             ConnectionStatus.UNCONFIGURED -> "Servidor não configurado"
                         }
                         Text(
-                            text = subtitle,
+                            text = statusText,
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (canUndo) {
-                        IconButton(onClick = onUndo) {
-                            Icon(
-                                imageVector = RoutineIcons.Undo,
-                                contentDescription = "Desfazer última alteração",
-                                tint = cs.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    IconButton(onClick = onRefresh) {
-                        Icon(
-                            imageVector = RoutineIcons.Refresh,
-                            contentDescription = "Atualizar agenda",
+                        TactileCircleIconButton(
+                            icon = RoutineIcons.Undo,
+                            contentDescription = "Desfazer última alteração",
+                            onClick = onUndo,
                             tint = cs.onSurfaceVariant,
                         )
                     }
+                    TactileCircleIconButton(
+                        icon = RoutineIcons.Refresh,
+                        contentDescription = "Atualizar agenda",
+                        onClick = onRefresh,
+                        tint = if (state.isLoading) cs.primary else cs.onSurfaceVariant,
+                    )
+                    TactileCircleIconButton(
+                        icon = RoutineIcons.settings(filled = false),
+                        contentDescription = "Abrir Ajustes",
+                        onClick = onOpenSettings,
+                        tint = cs.onSurfaceVariant,
+                    )
                 }
             }
         }
 
-        // Unconfigured prompt
+        // 2. Unconfigured Server Setup Prompt
         if (state.connectionStatus == ConnectionStatus.UNCONFIGURED) {
             item(key = "setup_card") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .neumorphicRaised(RoundedCornerShape(RoutineRadius.XL))
+                        .tactileCard(RoundedCornerShape(RoutineRadius.XL))
                         .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -196,13 +263,29 @@ fun TodayScreen(
             }
         }
 
-        // Hero 1: Current / Next Focus Block
+        // 3. Pending Proposals (class-skip NEVER auto-applies)
+        if (proposals.isNotEmpty()) {
+            itemsIndexed(proposals, key = { _, p -> "proposal_${p.id}" }) { _, proposal ->
+                PendingProposalHeroCard(
+                    proposal = proposal,
+                    onApprove = { onApproveProposal(proposal) },
+                    onReject = { onRejectProposal(proposal.id) },
+                    onReviewPdf = onOpenCoursesPdf,
+                )
+            }
+        }
+
+        // 4. Hero Focus Card
         if (focusBlock != null) {
+            val linkedTask = focusBlock.refId?.let { tasksById[it] }
+            val linkedProject = linkedTask?.projectId?.let { projectsById[it] }
             item(key = "hero_focus") {
                 HeroFocusCard(
                     block = focusBlock,
-                    onMarkDone = { onMarkBlockDone(focusBlock) },
-                    onDelay = { onReportBlockDelay(focusBlock) },
+                    projectName = linkedProject?.name,
+                    onStartFocus = { onStartFocus(focusBlock) },
+                    onComplete = { onCompleteBlockSession(focusBlock, focusBlock.durationMinutes(), null) },
+                    onDelay = { onReportBlockDelay(focusBlock, 60) },
                 )
             }
         } else if (state.overview != null) {
@@ -210,9 +293,9 @@ fun TodayScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .neumorphicHeroPrimary()
+                        .tactileHeroCard()
                         .padding(22.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
                         text = "Dia livre de pendências",
@@ -220,7 +303,7 @@ fun TodayScreen(
                         color = cs.onPrimaryContainer,
                     )
                     Text(
-                        text = "Nenhum bloco pendente para o resto de hoje. Se quiser antecipar tarefas do TCC ou encaixar a academia, peça para replanejar.",
+                        text = "Nenhum bloco pendente para o resto de hoje. Use o botão + para adicionar uma tarefa ou peça para replanejar.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = ext.onPrimaryContainerMuted,
                     )
@@ -236,28 +319,250 @@ fun TodayScreen(
             }
         }
 
-        // Hero 2: Pending Proposals (class-skip NEVER auto-applies)
-        if (proposals.isNotEmpty()) {
-            itemsIndexed(proposals, key = { _, p -> "proposal_${p.id}" }) { _, proposal ->
-                PendingProposalHeroCard(
-                    proposal = proposal,
-                    onApprove = { onApproveProposal(proposal) },
-                    onReject = { onRejectProposal(proposal.id) },
-                    onReviewPdf = onOpenCoursesPdf,
-                )
+        // 5. 2-Column Bento Metrics Row
+        if (state.overview != null) {
+            item(key = "bento_metrics") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    // Left Bento Tile: Today's Completion
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .tactileCard(RoundedCornerShape(RoutineRadius.BentoCard))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Hoje",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = cs.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "${todaySummary.completedBlocks} / ${todaySummary.totalBlocks}",
+                                    style = MaterialTheme.typography.headlineSmall.tabularMono(ext.monoFont),
+                                    color = cs.onSurface,
+                                )
+                            }
+                            CompactProgressRing(
+                                progress = todaySummary.completionFraction,
+                                activeColor = if (todaySummary.completionFraction >= 1f && todaySummary.totalBlocks > 0) ext.success else cs.primary,
+                            )
+                        }
+                        Text(
+                            text = "${formatDurationMinutes(todaySummary.plannedMinutes)} planejadas",
+                            style = MaterialTheme.typography.labelMedium.tabularMono(ext.monoFont),
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    // Right Bento Tile: Top Habit or Course Safety or Active Tasks
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .tactileCard(RoundedCornerShape(RoutineRadius.BentoCard))
+                            .clickable {
+                                when {
+                                    primaryHabitProgress != null -> onOpenPlansTab(1)
+                                    tightestCourse != null -> onOpenPlansTab(2)
+                                    else -> onOpenPlansTab(0)
+                                }
+                            }
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        when {
+                            primaryHabitProgress != null -> {
+                                Text(
+                                    text = primaryHabitProgress.habit.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${primaryHabitProgress.completedCount} / ${primaryHabitProgress.targetPerWeek}",
+                                    style = MaterialTheme.typography.headlineSmall.tabularMono(ext.monoFont),
+                                    color = cs.onSurface,
+                                )
+                                HabitFrequencyDots(
+                                    completedCount = primaryHabitProgress.completedCount,
+                                    scheduledCount = primaryHabitProgress.scheduledCount,
+                                    targetCount = primaryHabitProgress.targetPerWeek,
+                                )
+                            }
+                            tightestCourse != null -> {
+                                val safe = tightestCourse.budget.remainingSafe
+                                Text(
+                                    text = "Faltas seguras",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = cs.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "$safe mín.",
+                                    style = MaterialTheme.typography.headlineSmall.tabularMono(ext.monoFont),
+                                    color = if (safe <= 2) cs.tertiary else ext.success,
+                                )
+                                Text(
+                                    text = tightestCourse.course.code,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            else -> {
+                                val remainingCount = projectSummaries.sumOf { it.remainingTasks }
+                                Text(
+                                    text = "Tarefas ativas",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = cs.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = remainingCount.toString(),
+                                    style = MaterialTheme.typography.headlineSmall.tabularMono(ext.monoFont),
+                                    color = cs.onSurface,
+                                )
+                                Text(
+                                    text = "em ${projectSummaries.size} projetos",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // Section heading: Timeline do dia
-        if (todayBlocks.isNotEmpty()) {
-            item(key = "timeline_heading") {
+        // 6. Active Projects Progress Strip (with Pill-Segmented Progress Bars)
+        if (projectSummaries.isNotEmpty()) {
+            item(key = "projects_strip_header") {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Linha do tempo",
+                        text = "Projetos ativos",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = cs.onSurface,
+                    )
+                    TextButton(onClick = { onOpenPlansTab(0) }) {
+                        Text("Ver tudo", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+
+            item(key = "projects_strip") {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    items(projectSummaries, key = { "home_proj_${it.project.id}" }) { summary ->
+                        val cardModifier = if (projectSummaries.size == 1) {
+                            Modifier.fillParentMaxWidth()
+                        } else {
+                            Modifier.width(284.dp)
+                        }
+                        val accentColor = when (summary.project.priority) {
+                            Priority.CRITICAL -> cs.error
+                            Priority.HIGH -> cs.primary
+                            Priority.MEDIUM -> cs.secondary
+                            else -> cs.tertiary
+                        }
+                        val pct = (summary.progressFraction * 100f).roundToInt()
+
+                        Column(
+                            modifier = cardModifier
+                                .tactileCard(RoundedCornerShape(RoutineRadius.BentoCard))
+                                .clickable { onOpenProject(summary.project.id) }
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = summary.project.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(accentColor.copy(alpha = 0.16f))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = summary.project.priority.shortLabel,
+                                        style = MaterialTheme.typography.labelSmall.tabularMono(ext.monoFont).copy(
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        color = accentColor,
+                                    )
+                                }
+                            }
+
+                            SegmentedProgressBar(
+                                progress = summary.progressFraction,
+                                activeColor = accentColor,
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "$pct%",
+                                    style = MaterialTheme.typography.titleSmall.tabularMono(ext.monoFont).copy(
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = cs.onSurface,
+                                )
+                                val tasksLabel = when (summary.remainingTasks) {
+                                    0 -> "Tudo concluído"
+                                    1 -> "1 tarefa · ${formatDurationMinutes(summary.remainingMinutes)}"
+                                    else -> "${summary.remainingTasks} tarefas · ${formatDurationMinutes(summary.remainingMinutes)}"
+                                }
+                                Text(
+                                    text = tasksLabel,
+                                    style = MaterialTheme.typography.labelMedium.tabularMono(ext.monoFont),
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 7. Agenda de Hoje (Tactile Schedule Cards)
+        if (todayBlocks.isNotEmpty()) {
+            item(key = "timeline_heading") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Agenda de hoje",
                         style = MaterialTheme.typography.titleMedium,
                         color = cs.onSurface,
                     )
@@ -267,56 +572,77 @@ fun TodayScreen(
                 }
             }
 
-            itemsIndexed(todayBlocks, key = { _, b -> "block_${b.id}" }) { idx, block ->
-                val isCurrent = focusBlock?.id == block.id
-                TimelineBlockRow(
+            items(todayBlocks, key = { "today_blk_${it.id}" }) { block ->
+                val linkedTask = block.refId?.let { tasksById[it] }
+                val linkedProject = linkedTask?.projectId?.let { projectsById[it] }
+                TactileScheduleCard(
                     block = block,
-                    isCurrent = isCurrent,
-                    showLineBelow = idx < todayBlocks.lastIndex,
-                    onToggleDone = {
-                        if (block.status != BlockStatus.COMPLETED) onMarkBlockDone(block)
-                    },
-                    onToggleLock = { onToggleBlockLock(block) },
+                    isCurrent = focusBlock?.id == block.id,
+                    projectLabel = linkedProject?.name,
+                    onClick = { inspectingBlock = block },
+                    onToggleDone = { onCompleteBlockSession(block, block.durationMinutes(), null) },
                 )
-                if (idx < todayBlocks.lastIndex) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 34.dp),
-                        thickness = 1.dp,
-                        color = ext.divider,
-                    )
-                }
             }
         }
+    }
+
+    inspectingBlock?.let { block ->
+        val linkedTask = block.refId?.let { tasksById[it] }
+        val linkedProject = linkedTask?.projectId?.let { projectsById[it] }
+        BlockDetailBottomSheet(
+            block = block,
+            linkedTask = linkedTask,
+            linkedProject = linkedProject,
+            onDismiss = { inspectingBlock = null },
+            onStartFocus = { onStartFocus(block) },
+            onCompleteBlock = { onCompleteBlockSession(block, block.durationMinutes(), null) },
+            onCompleteWholeTask = { onCompleteBlockSession(block, block.durationMinutes(), true) },
+            onDelayTask = { extra -> onReportBlockDelay(block, extra) },
+            onToggleLock = { onToggleBlockLock(block) },
+        )
     }
 }
 
 @Composable
 private fun HeroFocusCard(
     block: TimeBlock,
-    onMarkDone: () -> Unit,
+    projectName: String?,
+    onStartFocus: () -> Unit,
+    onComplete: () -> Unit,
     onDelay: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalRoutineColors.current
+    val spec = blockColorSpec(block.kind)
     val now = nowInstant()
     val start = parseInstantOrNull(block.startAt)
     val end = parseInstantOrNull(block.endAt)
 
+    val isLiveNow = start != null && end != null && now >= start && now <= end
     val progress = if (start != null && end != null && end > start) {
         val total = (end - start).inWholeSeconds.coerceAtLeast(1).toFloat()
         val elapsed = (now - start).inWholeSeconds.toFloat()
-        (elapsed / total).coerceIn(0.06f, 1f)
+        if (isLiveNow) (elapsed / total).coerceIn(0.06f, 1f) else 0.04f
     } else {
-        0.15f
+        0.04f
     }
 
-    val isLiveNow = start != null && end != null && now >= start && now <= end
-    val timeRange = "${formatLocalTime(block.startAt)} – ${formatLocalTime(block.endAt)}"
+    val timeStatus = when {
+        isLiveNow -> {
+            val remMin = ((end - now).inWholeMinutes).toInt().coerceAtLeast(1)
+            "${formatLocalTime(block.startAt)} – ${formatLocalTime(block.endAt)} · ${formatDurationMinutes(remMin)} rest."
+        }
+        start != null && start > now -> {
+            val untilMin = ((start - now).inWholeMinutes).toInt().coerceAtLeast(1)
+            "${formatLocalTime(block.startAt)} – ${formatLocalTime(block.endAt)} · em ${formatDurationMinutes(untilMin)}"
+        }
+        else -> "${formatLocalTime(block.startAt)} – ${formatLocalTime(block.endAt)} · ${formatDurationMinutes(block.durationMinutes())}"
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .neumorphicHeroPrimary()
+            .tactileHeroCard(accentWash = spec.wash)
             .padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -326,63 +652,91 @@ private fun HeroFocusCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "$timeRange · ${formatDurationMinutes(block.durationMinutes())}",
-                style = MaterialTheme.typography.labelLarge.copy(fontFamily = ext.monoFont),
-                color = ext.onPrimaryContainerMuted,
+                text = timeStatus,
+                style = MaterialTheme.typography.labelMedium.tabularMono(ext.monoFont),
+                color = spec.onWash.copy(alpha = 0.78f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(RoutineRadius.Full))
-                    .background(cs.primary.copy(alpha = 0.2f))
+                    .clip(CircleShape)
+                    .background(spec.accent.copy(alpha = 0.2f))
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Text(
-                    text = if (isLiveNow) "Em andamento" else block.kind.labelPt,
+                    text = if (isLiveNow) "Em andamento" else "Próximo",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = cs.onPrimaryContainer,
+                    color = spec.accent,
                 )
             }
         }
 
-        Text(
-            text = block.title,
-            style = MaterialTheme.typography.headlineSmall,
-            color = cs.onPrimaryContainer,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = block.title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = spec.onWash,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!projectName.isNullOrBlank()) {
+                Text(
+                    text = projectName,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = spec.accent,
+                )
+            }
+        }
 
         WavyProgressBar(
             progress = progress,
-            activeColor = cs.primary,
-            trackColor = cs.onPrimaryContainer.copy(alpha = 0.22f),
+            activeColor = spec.accent,
+            trackColor = spec.onWash.copy(alpha = 0.18f),
         )
 
-        // Button emphasis hierarchy: lower-emphasis on left, single high-emphasis Filled CTA on right
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (block.kind == BlockKind.TASK && block.refId != null) {
-                OutlinedButton(
-                    onClick = onDelay,
-                    shape = RoundedCornerShape(RoutineRadius.Full),
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(spec.onWash.copy(alpha = 0.10f))
+                        .clickable(onClick = onDelay)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
                     Text(
-                        text = "Atrasou +1h",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = cs.onPrimaryContainer,
+                        text = "+1h",
+                        style = MaterialTheme.typography.labelLarge.tabularMono(ext.monoFont),
+                        color = spec.onWash,
                     )
                 }
             }
+
             Spacer(Modifier.weight(1f))
+
             ExpressiveActionButton(
-                onClick = onMarkDone,
-                containerColor = cs.primary,
-                contentColor = cs.onPrimary,
+                onClick = onStartFocus,
+                containerColor = ext.pillActiveBg,
+                contentColor = ext.pillActiveFg,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
             ) {
-                Icon(RoutineIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(RoutineIcons.Focus, contentDescription = null, modifier = Modifier.size(17.dp))
+                Text("Foco", style = MaterialTheme.typography.labelLarge)
+            }
+
+            ExpressiveActionButton(
+                onClick = onComplete,
+                containerColor = spec.accent,
+                contentColor = if (ext.isDark) cs.surface else cs.onPrimary,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                Icon(RoutineIcons.Check, contentDescription = null, modifier = Modifier.size(17.dp))
                 Text("Concluir", style = MaterialTheme.typography.labelLarge)
             }
         }
@@ -451,7 +805,7 @@ private fun PendingProposalHeroCard(
                     )
                     Text(
                         text = "Faltas após dispensa: ${cand.absencesUsedAfter}/${cand.maxAbsences} (${cand.remainingSafeSkipsAfter} seguras restantes)",
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = ext.monoFont),
+                        style = MaterialTheme.typography.labelMedium.tabularMono(ext.monoFont),
                         color = cs.onTertiaryContainer.copy(alpha = 0.8f),
                     )
                 }
@@ -484,89 +838,6 @@ private fun PendingProposalHeroCard(
                     Icon(RoutineIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text("Aprovar", style = MaterialTheme.typography.labelLarge)
                 }
-            }
-        }
-    }
-}
-
-@Composable
-fun TimelineBlockRow(
-    block: TimeBlock,
-    isCurrent: Boolean,
-    showLineBelow: Boolean,
-    onToggleDone: () -> Unit,
-    onToggleLock: () -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-    val ext = LocalRoutineColors.current
-    val accent = blockKindAccent(block.kind)
-    val isDone = block.status == BlockStatus.COMPLETED
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onToggleDone)
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        TimelineMarker(
-            color = if (isDone) ext.success else accent,
-            isActive = isCurrent,
-            showLineBelow = showLineBelow,
-        )
-
-        Column(
-            modifier = Modifier.weight(1f).padding(top = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "${formatLocalTime(block.startAt)}–${formatLocalTime(block.endAt)}",
-                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = ext.monoFont),
-                    color = if (isCurrent) cs.primary else cs.onSurfaceVariant,
-                )
-                Text(
-                    text = block.kind.labelPt,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = accent,
-                )
-                if (isDone) {
-                    Text(
-                        text = "Concluído",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ext.success,
-                    )
-                } else if (block.isLocked && block.kind != BlockKind.WORK && block.kind != BlockKind.SLEEP) {
-                    Text(
-                        text = if (block.kind == BlockKind.CLASS) "Obrigatória" else "Fixo",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.tertiary,
-                    )
-                }
-            }
-            Text(
-                text = block.title,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                ),
-                color = if (isDone) cs.onSurfaceVariant else cs.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        if (block.kind == BlockKind.CLASS || block.kind == BlockKind.TASK || block.kind == BlockKind.PERSONAL) {
-            IconButton(onClick = onToggleLock) {
-                Icon(
-                    imageVector = RoutineIcons.lock(block.isLocked),
-                    contentDescription = if (block.isLocked) "Destravar horário" else "Travar horário fixo",
-                    tint = if (block.isLocked) cs.tertiary else cs.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
             }
         }
     }

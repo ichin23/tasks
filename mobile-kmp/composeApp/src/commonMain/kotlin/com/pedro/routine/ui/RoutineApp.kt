@@ -46,6 +46,7 @@ import com.pedro.routine.state.RoutineStore
 import com.pedro.routine.ui.components.FloatingDockBar
 import com.pedro.routine.ui.components.QuickAddSheet
 import com.pedro.routine.ui.screens.AgentChatScreen
+import com.pedro.routine.ui.screens.FocusSessionScreen
 import com.pedro.routine.ui.screens.ProjectsAndCoursesScreen
 import com.pedro.routine.ui.screens.SettingsScreen
 import com.pedro.routine.ui.screens.TodayScreen
@@ -74,6 +75,7 @@ fun RoutineApp(
     var showQuickAdd by remember { mutableStateOf(false) }
     var activeFocusBlockId by remember { mutableStateOf<String?>(null) }
     var plansInitialTab by remember { mutableIntStateOf(0) }
+    var focusedProjectId by remember { mutableStateOf<String?>(null) }
     var chatPrefill by remember { mutableStateOf<String?>(null) }
 
     val pendingCount = state.overview?.pendingProposals?.size ?: 0
@@ -125,19 +127,31 @@ fun RoutineApp(
                             onRefresh = { store.refreshAll() },
                             onUndo = { store.undoLastChange() },
                             onReschedule = { store.rescheduleNow() },
-                            onMarkBlockDone = { block -> store.completeBlockSession(block) },
-                            onReportBlockDelay = { block ->
+                            onCompleteBlockSession = { block, mins, wholeTask ->
+                                store.completeBlockSession(block, mins, wholeTask)
+                            },
+                            onReportBlockDelay = { block, extra ->
                                 val taskId = block.refId
                                 if (taskId != null) {
-                                    store.reportTaskDelay(taskId, extraMinutes = 60)
+                                    store.reportTaskDelay(taskId, extraMinutes = extra)
                                 }
                             },
                             onToggleBlockLock = { block -> store.setBlockLocked(block.id, !block.isLocked) },
+                            onStartFocus = { block -> activeFocusBlockId = block.id },
                             onApproveProposal = { prop -> store.approveProposal(prop) },
                             onRejectProposal = { id -> store.rejectProposal(id) },
                             onOpenSettings = { showSettings = true },
                             onOpenCoursesPdf = {
                                 plansInitialTab = 1
+                                destination = MobileDestination.PLANS
+                            },
+                            onOpenProject = { projId ->
+                                focusedProjectId = projId
+                                plansInitialTab = 0
+                                destination = MobileDestination.PLANS
+                            },
+                            onOpenPlansTab = { tabIdx ->
+                                plansInitialTab = tabIdx.coerceAtMost(1)
                                 destination = MobileDestination.PLANS
                             },
                         )
@@ -220,6 +234,40 @@ fun RoutineApp(
                             store.dismissBanner()
                         },
                         onDismiss = { store.dismissBanner() },
+                    )
+                }
+            }
+
+            // Full-screen Focus Session Overlay
+            val activeFocusBlock = remember(activeFocusBlockId, state.overview?.blocks) {
+                activeFocusBlockId?.let { id ->
+                    state.overview?.blocks?.firstOrNull { it.id == id }
+                }
+            }
+            AnimatedVisibility(
+                visible = activeFocusBlock != null,
+                enter = fadeIn() + slideInVertically { it / 6 },
+                exit = fadeOut() + slideOutVertically { it / 6 },
+            ) {
+                activeFocusBlock?.let { focusBlk ->
+                    val linkedTask = focusBlk.refId?.let { tid ->
+                        state.overview?.tasks?.firstOrNull { it.id == tid }
+                    }
+                    val linkedProject = linkedTask?.projectId?.let { pid ->
+                        state.overview?.projects?.firstOrNull { it.id == pid }
+                    }
+                    FocusSessionScreen(
+                        block = focusBlk,
+                        linkedTask = linkedTask,
+                        linkedProject = linkedProject,
+                        onClose = { activeFocusBlockId = null },
+                        onSavePartialProgress = { taskId, mins ->
+                            store.saveTaskPartialFocus(taskId, mins)
+                        },
+                        onCompleteSession = { blk, mins, wholeTask ->
+                            store.completeBlockSession(blk, mins, wholeTask)
+                            activeFocusBlockId = null
+                        },
                     )
                 }
             }

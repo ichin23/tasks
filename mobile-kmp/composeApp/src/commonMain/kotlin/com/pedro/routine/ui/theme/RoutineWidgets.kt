@@ -440,6 +440,23 @@ fun TactileCircleIconButton(
     }
 }
 
+/** Compatibility wrapper delegating legacy timeline rows to [TactileScheduleCard]. */
+@Composable
+fun TimelineBlockRow(
+    block: TimeBlock,
+    isCurrent: Boolean,
+    showLineBelow: Boolean,
+    onToggleDone: () -> Unit,
+    onToggleLock: () -> Unit,
+) {
+    TactileScheduleCard(
+        block = block,
+        isCurrent = isCurrent,
+        onClick = onToggleLock,
+        onToggleDone = onToggleDone,
+    )
+}
+
 /** Vertical timeline dot + connector line (retained for auxiliary views). */
 @Composable
 fun TimelineMarker(
@@ -805,11 +822,12 @@ fun BlockDetailBottomSheet(
 
             // Secondary action list
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!isDone && isMultiChunkTask && linkedTask != null) {
+                if (!isDone && isMultiChunkTask) {
+                    val remainingMins = linkedTask.remainingMinutes
                     SheetActionRow(
                         icon = RoutineIcons.Check,
                         label = "Concluir tarefa inteira",
-                        subtitle = "Encerra os ${formatDurationMinutes(linkedTask.remainingMinutes)} restantes",
+                        subtitle = "Encerra os ${formatDurationMinutes(remainingMins)} restantes",
                         tint = ext.success,
                         onClick = {
                             onDismiss()
