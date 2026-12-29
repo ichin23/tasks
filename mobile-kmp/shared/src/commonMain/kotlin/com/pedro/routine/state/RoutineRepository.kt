@@ -1,5 +1,6 @@
 package com.pedro.routine.state
 
+import com.pedro.routine.model.BlockKind
 import com.pedro.routine.model.BlockStatus
 import com.pedro.routine.model.ChatMessageDto
 import com.pedro.routine.model.CreateProjectRequest
@@ -10,8 +11,11 @@ import com.pedro.routine.model.Priority
 import com.pedro.routine.model.ProposalPayload
 import com.pedro.routine.model.ScheduleOverview
 import com.pedro.routine.model.SseEvent
+import com.pedro.routine.model.TimeBlock
 import com.pedro.routine.model.TimeWindow
 import com.pedro.routine.model.UpsertHabitRequest
+import com.pedro.routine.model.durationMinutes
+import com.pedro.routine.model.shouldCompleteWholeTask
 import com.pedro.routine.model.todayLocal
 import com.pedro.routine.network.RoutineApiClient
 import com.pedro.routine.network.SseStreamMessage
@@ -53,6 +57,16 @@ data class RoutineUiState(
     val banner: BannerFeedback? = null,
 )
 
+class InFlightGuard {
+    private val activeKeys = mutableSetOf<String>()
+
+    fun tryAcquire(key: String): Boolean = activeKeys.add(key)
+
+    fun release(key: String) {
+        activeKeys.remove(key)
+    }
+}
+
 class RoutineStore(
     private val storage: ConfigStorage,
     private val scope: CoroutineScope,
@@ -62,6 +76,8 @@ class RoutineStore(
 
     private var apiClient: RoutineApiClient? = null
     private var sseJob: Job? = null
+    private val inFlightBlocks = InFlightGuard()
+    private val inFlightTasks = InFlightGuard()
 
     init {
         val cfg = _state.value.config
@@ -86,7 +102,12 @@ class RoutineStore(
     }
 
     fun toggleDarkTheme() {
-        val updated = _state.value.config.copy(darkTheme = !_state.value.config.darkTheme)
+        setDarkTheme(!_state.value.config.darkTheme)
+    }
+
+    fun setDarkTheme(dark: Boolean) {
+        if (_state.value.config.darkTheme == dark) return
+        val updated = _state.value.config.copy(darkTheme = dark)
         storage.save(updated)
         _state.update { it.copy(config = updated) }
     }
@@ -372,6 +393,102 @@ class RoutineStore(
                 _state.update {
                     it.copy(banner = BannerFeedback("Falha ao atualizar bloco: ${t.message}", isError = true))
                 }
+            }
+        }
+    }
+
+    /**
+     * Completes a scheduled block session cleanly:
+     * 1. Marks the [TimeBlock] COMPLETED first so it stays checked in Today/Week metrics.
+     * 2. For TASK blocks, logs elapsed minutes and marks the whole task DONE only when
+     *    remaining minutes are satisfied or [completeWholeTask] is explicitly true.
+     */
+    fun completeBlockSession(
+        block: TimeBlock,
+        elapsedMinutes: Int = block.durationMinutes(),
+        completeWholeTask: Boolean? = null,
+    ) {
+        val client = apiClient ?: return
+        if (!inFlightBlocks.tryAcquire(block.id)) return
+        val taskId = block.refId
+        val acquiredTask = block.kind == BlockKind.TASK && taskId != null && inFlightTasks.tryAcquire(taskId)
+        if (block.kind == BlockKind.TASK && taskId != null && !acquiredTask) {
+            inFlightBlocks.release(block.id)
+            return
+        }
+        scope.launch {
+            try {
+                client.setBlockStatus(block.id, BlockStatus.COMPLETED)
+                if (block.kind == BlockKind.TASK && taskId != null) {
+                    val linkedTask = _state.value.overview?.tasks?.firstOrNull { it.id == taskId }
+                    val logged = elapsedMinutes.coerceAtLeast(1)
+                    val markDone = shouldCompleteWholeTask(linkedTask, logged, completeWholeTask)
+                    client.reportTaskProgress(
+                        taskId = taskId,
+                        addActualMinutes = logged,
+                        markDone = markDone,
+                    )
+                    val ov = client.overview()
+                    _state.update {
+                        it.copy(
+                            overview = ov,
+                            banner = BannerFeedback(
+                                message = if (markDone) {
+                                    "Tarefa concluída e agenda ajustada."
+                                } else {
+                                    "Sessão concluída (+${logged}min registrados)."
+                                },
+                                showUndo = true,
+                            ),
+                        )
+                    }
+                } else {
+                    val ov = client.overview()
+                    _state.update {
+                        it.copy(
+                            overview = ov,
+                            banner = BannerFeedback("Bloco concluído."),
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Erro ao concluir bloco: ${t.message}", isError = true))
+                }
+            } finally {
+                inFlightBlocks.release(block.id)
+                if (acquiredTask) {
+                    inFlightTasks.release(taskId)
+                }
+            }
+        }
+    }
+
+    /** Logs partial focus progress on a task without marking its scheduled block completed. */
+    fun saveTaskPartialFocus(taskId: String, elapsedMinutes: Int) {
+        val client = apiClient ?: return
+        if (!inFlightTasks.tryAcquire(taskId)) return
+        val logged = elapsedMinutes.coerceAtLeast(1)
+        scope.launch {
+            try {
+                client.reportTaskProgress(
+                    taskId = taskId,
+                    addActualMinutes = logged,
+                    markDone = false,
+                )
+                val ov = client.overview()
+                _state.update {
+                    it.copy(
+                        overview = ov,
+                        banner = BannerFeedback("+${logged}min salvos na tarefa.", showUndo = true),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Erro ao salvar progresso: ${t.message}", isError = true))
+                }
+            } finally {
+                inFlightTasks.release(taskId)
             }
         }
     }

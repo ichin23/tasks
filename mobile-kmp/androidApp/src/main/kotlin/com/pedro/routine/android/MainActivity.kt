@@ -1,13 +1,19 @@
 package com.pedro.routine.android
 
 import android.content.Context
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import com.pedro.routine.state.ConfigStorage
 import com.pedro.routine.state.RoutineAppConfig
 import com.pedro.routine.state.RoutineStore
@@ -40,11 +46,30 @@ class MainActivity : ComponentActivity() {
         store = RoutineStore(storage = storage, scope = appScope)
 
         setContent {
+            val state by store.state.collectAsState()
+            val darkTheme = state.config.darkTheme
+            LaunchedEffect(darkTheme) {
+                if (darkTheme) {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+                    )
+                } else {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+                    )
+                }
+            }
+
             RoutineApp(
                 store = store,
                 onRequestPdfPick = { hint ->
                     pendingPdfHint = hint
                     pdfPickerLauncher.launch(arrayOf("application/pdf"))
+                },
+                platformBackHandler = { enabled, onBack ->
+                    BackHandler(enabled = enabled, onBack = onBack)
                 },
             )
         }

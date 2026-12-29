@@ -1,16 +1,19 @@
 package com.pedro.routine.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -23,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +40,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.pedro.routine.model.ChatMessageDto
@@ -46,8 +50,10 @@ import com.pedro.routine.state.RoutineUiState
 import com.pedro.routine.ui.theme.LocalRoutineColors
 import com.pedro.routine.ui.theme.RoutineIcons
 import com.pedro.routine.ui.theme.RoutineRadius
+import com.pedro.routine.ui.theme.TactileCircleIconButton
 import com.pedro.routine.ui.theme.neumorphicInset
-import com.pedro.routine.ui.theme.neumorphicRaised
+import com.pedro.routine.ui.theme.tactileCard
+import com.pedro.routine.ui.theme.tabularMono
 
 @Composable
 fun AgentChatScreen(
@@ -61,6 +67,9 @@ fun AgentChatScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalRoutineColors.current
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
@@ -71,7 +80,6 @@ fun AgentChatScreen(
         }
     }
 
-    // Always scroll to the latest message when history loads or new messages arrive
     LaunchedEffect(state.chatMessages.size, state.isSendingChat) {
         if (state.chatMessages.isNotEmpty()) {
             listState.animateScrollToItem(state.chatMessages.lastIndex)
@@ -81,6 +89,7 @@ fun AgentChatScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .navigationBarsPadding()
             .imePadding(),
     ) {
         // Header
@@ -91,25 +100,24 @@ fun AgentChatScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Agente pessoal",
+                    text = "Agente",
                     style = MaterialTheme.typography.headlineSmall,
                     color = cs.onSurface,
                 )
                 Text(
-                    text = "Histórico compartilhado com WhatsApp e Desktop",
+                    text = "WhatsApp · Desktop · Celular",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                 )
             }
-            IconButton(onClick = onPickPdf) {
-                Icon(
-                    imageVector = RoutineIcons.Upload,
-                    contentDescription = "Enviar PDF de horário",
-                    tint = cs.onSurfaceVariant,
-                )
-            }
+            TactileCircleIconButton(
+                icon = RoutineIcons.Upload,
+                contentDescription = "Enviar PDF de horário",
+                onClick = onPickPdf,
+                tint = cs.onSurfaceVariant,
+            )
         }
 
         // Chat message feed
@@ -124,7 +132,8 @@ fun AgentChatScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 24.dp, horizontal = 8.dp),
+                            .tactileCard(RoundedCornerShape(RoutineRadius.BentoCard))
+                            .padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
@@ -133,7 +142,7 @@ fun AgentChatScreen(
                             color = cs.onSurface,
                         )
                         Text(
-                            text = "Relate atrasos, peça para dividir o TCC, cadastre a academia ou pergunte se dá para faltar em alguma aula esta semana.",
+                            text = "Relate atrasos, peça para dividir o TCC, marque compromissos fixos ou pergunte se dá para faltar em alguma aula esta semana.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = cs.onSurfaceVariant,
                         )
@@ -149,7 +158,7 @@ fun AgentChatScreen(
                 item(key = "typing") {
                     Box(
                         modifier = Modifier
-                            .neumorphicRaised(RoundedCornerShape(20.dp, 20.dp, 20.dp, 6.dp), elevation = 4.dp)
+                            .tactileCard(RoundedCornerShape(20.dp, 20.dp, 20.dp, 6.dp), elevation = 4.dp)
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                     ) {
                         Text(
@@ -162,7 +171,7 @@ fun AgentChatScreen(
             }
         }
 
-        // Quick chips (zero-LLM shortcuts + common prompts)
+        // Tactile quick prompt pills
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -170,27 +179,23 @@ fun AgentChatScreen(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            AssistChip(onClick = onUndo, label = { Text("Desfazer") })
-            AssistChip(onClick = onReschedule, label = { Text("Replanejar") })
-            AssistChip(
-                onClick = { onSendMessage("Como está minha semana?") },
-                label = { Text("Resumo da semana") },
-            )
-            AssistChip(
-                onClick = { onSendMessage("Atrasei 1h na tarefa atual, pode ajustar a agenda?") },
-                label = { Text("Atrasei 1h") },
-            )
-            AssistChip(
-                onClick = { onSendMessage("Encaixe a academia 4x essa semana") },
-                label = { Text("Academia 4x") },
-            )
+            QuickPromptPill("Desfazer", onClick = onUndo)
+            QuickPromptPill("Replanejar", onClick = onReschedule)
+            QuickPromptPill("Resumo da semana") { onSendMessage("Como está minha semana?") }
+            QuickPromptPill("Atrasei 1h") { onSendMessage("Atrasei 1h na tarefa atual, pode ajustar a agenda?") }
+            QuickPromptPill("Academia 4x") { onSendMessage("Encaixe a academia 4x essa semana") }
         }
 
-        // Recessed pill inset composer + 48dp send icon button
+        // Recessed pill composer — adds clearance for FloatingDockBar when keyboard is hidden
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 4.dp,
+                    bottom = if (isImeVisible) 10.dp else 92.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -232,7 +237,7 @@ fun AgentChatScreen(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(if (canSend) cs.primary else cs.surfaceContainerHighest),
+                    .background(if (canSend) ext.pillActiveBg else cs.surfaceContainerHighest),
                 contentAlignment = Alignment.Center,
             ) {
                 IconButton(
@@ -247,12 +252,32 @@ fun AgentChatScreen(
                     Icon(
                         imageVector = RoutineIcons.Send,
                         contentDescription = "Enviar mensagem",
-                        tint = if (canSend) cs.onPrimary else cs.onSurfaceVariant.copy(alpha = 0.5f),
+                        tint = if (canSend) ext.pillActiveFg else cs.onSurfaceVariant.copy(alpha = 0.5f),
                         modifier = Modifier.size(20.dp),
                     )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun QuickPromptPill(
+    label: String,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .tactileCard(shape = CircleShape, elevation = 3.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            color = cs.onSurface,
+        )
     }
 }
 
@@ -277,14 +302,14 @@ private fun ChatBubble(msg: ChatMessageDto) {
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 310.dp)
+                .widthIn(max = 312.dp)
                 .then(
                     if (isUser) {
                         Modifier
                             .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
                             .background(cs.primaryContainer)
                     } else {
-                        Modifier.neumorphicRaised(
+                        Modifier.tactileCard(
                             shape = RoundedCornerShape(20.dp, 20.dp, 20.dp, 6.dp),
                             elevation = 4.dp,
                         )
@@ -301,7 +326,7 @@ private fun ChatBubble(msg: ChatMessageDto) {
             if (meta.isNotBlank()) {
                 Text(
                     text = meta,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = ext.monoFont),
+                    style = MaterialTheme.typography.labelSmall.tabularMono(ext.monoFont),
                     color = if (isUser) ext.onPrimaryContainerMuted else cs.onSurfaceVariant,
                 )
             }

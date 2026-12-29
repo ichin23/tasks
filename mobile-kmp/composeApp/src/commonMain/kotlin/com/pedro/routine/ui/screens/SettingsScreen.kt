@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,14 +37,19 @@ import com.pedro.routine.state.RoutineAppConfig
 import com.pedro.routine.state.RoutineUiState
 import com.pedro.routine.ui.theme.ExpressiveActionButton
 import com.pedro.routine.ui.theme.LocalRoutineColors
+import com.pedro.routine.ui.theme.RoutineIcons
 import com.pedro.routine.ui.theme.RoutineRadius
-import com.pedro.routine.ui.theme.neumorphicRaised
+import com.pedro.routine.ui.theme.SegmentedPillTabs
+import com.pedro.routine.ui.theme.TactileCircleIconButton
+import com.pedro.routine.ui.theme.tactileCard
+import com.pedro.routine.ui.theme.tabularMono
 
 @Composable
 fun SettingsScreen(
     state: RoutineUiState,
+    onBack: () -> Unit,
     onSaveConfig: (RoutineAppConfig) -> Unit,
-    onToggleDarkTheme: () -> Unit,
+    onSetDarkTheme: (Boolean) -> Unit,
     onToggleHideSleep: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -53,16 +60,29 @@ fun SettingsScreen(
     var showToken by remember { mutableStateOf(false) }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .imePadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 36.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        item(key = "settings_title") {
-            Text(
-                text = "Ajustes",
-                style = MaterialTheme.typography.headlineSmall,
-                color = cs.onSurface,
-            )
+        item(key = "settings_header") {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TactileCircleIconButton(
+                    icon = RoutineIcons.Back,
+                    contentDescription = "Voltar",
+                    onClick = onBack,
+                )
+                Text(
+                    text = "Ajustes",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = cs.onSurface,
+                )
+            }
         }
 
         // Server connection card
@@ -70,7 +90,7 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .neumorphicRaised(RoundedCornerShape(RoutineRadius.XL))
+                    .tactileCard(RoundedCornerShape(RoutineRadius.XL))
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -85,6 +105,10 @@ fun SettingsScreen(
                         color = cs.onSurface,
                     )
                     Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(cs.surfaceContainerHighest)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -94,7 +118,7 @@ fun SettingsScreen(
                             ConnectionStatus.OFFLINE -> cs.error
                             ConnectionStatus.UNCONFIGURED -> cs.outline
                         }
-                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(dot))
+                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dot))
                         Text(
                             text = when (state.connectionStatus) {
                                 ConnectionStatus.ONLINE -> "Online (${state.llmProvider.ifBlank { "OK" }})"
@@ -102,7 +126,7 @@ fun SettingsScreen(
                                 ConnectionStatus.OFFLINE -> "Offline"
                                 ConnectionStatus.UNCONFIGURED -> "Não configurado"
                             },
-                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = ext.monoFont),
+                            style = MaterialTheme.typography.labelSmall.tabularMono(ext.monoFont),
                             color = cs.onSurfaceVariant,
                         )
                     }
@@ -131,7 +155,6 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                // Single high-emphasis Filled CTA on this screen
                 ExpressiveActionButton(
                     onClick = {
                         onSaveConfig(
@@ -155,9 +178,9 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .neumorphicRaised(RoundedCornerShape(RoutineRadius.XL))
+                    .tactileCard(RoundedCornerShape(RoutineRadius.XL))
                     .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
                     text = "Aparência e agenda",
@@ -165,22 +188,13 @@ fun SettingsScreen(
                     color = cs.onSurface,
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Tema escuro", style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
-                        Text(
-                            "Paleta tonal Material 3 Expressive com neomorfismo suave",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = state.config.darkTheme,
-                        onCheckedChange = { onToggleDarkTheme() },
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Tema do aplicativo", style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
+                    SegmentedPillTabs(
+                        labels = listOf("Escuro", "Claro"),
+                        selectedIndex = if (state.config.darkTheme) 0 else 1,
+                        onSelect = { idx -> onSetDarkTheme(idx == 0) },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
 
@@ -192,9 +206,9 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Ocultar blocos de sono na semana", style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
+                        Text("Ocultar blocos de sono", style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
                         Text(
-                            "Mantém a visão semanal focada em aulas, trabalho, tarefas e academia",
+                            "Mantém Hoje e Semana focados em aulas, trabalho, tarefas e hábitos",
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
                         )
