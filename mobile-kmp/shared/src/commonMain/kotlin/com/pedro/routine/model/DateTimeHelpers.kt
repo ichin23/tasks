@@ -139,3 +139,57 @@ fun TimeBlock.durationMinutes(): Int {
 
 fun TimeBlock.localDate(timeZone: TimeZone = TimeZone.currentSystemDefault()): LocalDate? =
     parseLocalDateTimeOrNull(startAt, timeZone)?.date
+
+fun greetingForHourPt(hour: Int): String = when (hour) {
+    in 5..11 -> "Bom dia"
+    in 12..17 -> "Boa tarde"
+    else -> "Boa noite"
+}
+
+fun formatClockSeconds(totalSeconds: Long): String {
+    val safe = totalSeconds.coerceAtLeast(0L)
+    val h = safe / 3600L
+    val m = (safe % 3600L) / 60L
+    val s = safe % 60L
+    return if (h > 0L) {
+        "${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}"
+    } else {
+        "${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}"
+    }
+}
+
+fun monthShortPt(monthNumber: Int): String = when (monthNumber) {
+    1 -> "Jan"
+    2 -> "Fev"
+    3 -> "Mar"
+    4 -> "Abr"
+    5 -> "Mai"
+    6 -> "Jun"
+    7 -> "Jul"
+    8 -> "Ago"
+    9 -> "Set"
+    10 -> "Out"
+    11 -> "Nov"
+    else -> "Dez"
+}
+
+fun monthYearHeaderPt(weekDates: List<LocalDate>): String {
+    if (weekDates.isEmpty()) return ""
+    val first = weekDates.first()
+    val last = weekDates.last()
+    return if (first.monthNumber == last.monthNumber) {
+        val full = monthNamePt(first.monthNumber)
+            .replaceFirstChar { it.uppercase() }
+        "$full ${first.year}"
+    } else {
+        "${monthShortPt(first.monthNumber)} / ${monthShortPt(last.monthNumber)} ${last.year}"
+    }
+}
+
+fun minuteOfDayOrNull(
+    iso: String,
+    timeZone: TimeZone = TimeZone.currentSystemDefault(),
+): Int? {
+    val dt = parseLocalDateTimeOrNull(iso, timeZone) ?: return null
+    return (dt.hour * 60 + dt.minute).coerceIn(0, 1440)
+}
