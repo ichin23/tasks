@@ -430,4 +430,145 @@ object RoutineIcons {
             verticalLineTo(11.5f)
         }
     }
+
+    val Play: ImageVector = icon("Play") {
+        path(fill = stroke) {
+            moveTo(7.5f, 5.2f)
+            lineTo(19f, 12f)
+            lineTo(7.5f, 18.8f)
+            close()
+        }
+    }
+
+    val Pause: ImageVector = icon("Pause") {
+        path(fill = stroke) {
+            moveTo(6.5f, 5.5f)
+            horizontalLineTo(10.2f)
+            verticalLineTo(18.5f)
+            horizontalLineTo(6.5f)
+            close()
+            moveTo(13.8f, 5.5f)
+            horizontalLineTo(17.5f)
+            verticalLineTo(18.5f)
+            horizontalLineTo(13.8f)
+            close()
+        }
+    }
+
+    val Focus: ImageVector = icon("Focus") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(12f, 4.5f)
+            arcToRelative(7.5f, 7.5f, 0f, true, true, 0f, 15f)
+            arcToRelative(7.5f, 7.5f, 0f, true, true, 0f, -15f)
+            moveTo(12f, 8.5f)
+            verticalLineTo(12f)
+            lineTo(14.5f, 13.8f)
+            moveTo(9.5f, 2.2f)
+            horizontalLineTo(14.5f)
+        }
+    }
+
+    val Grid: ImageVector = icon("Grid") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(4f, 5f)
+            horizontalLineTo(20f)
+            moveTo(4f, 10f)
+            horizontalLineTo(20f)
+            moveTo(4f, 15f)
+            horizontalLineTo(20f)
+            moveTo(4f, 20f)
+            horizontalLineTo(20f)
+            moveTo(9f, 5f)
+            verticalLineTo(20f)
+        }
+    }
+
+    val ListView: ImageVector = icon("ListView") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(8f, 6.5f)
+            horizontalLineTo(20f)
+            moveTo(8f, 12f)
+            horizontalLineTo(20f)
+            moveTo(8f, 17.5f)
+            horizontalLineTo(20f)
+            moveTo(4f, 6.5f)
+            horizontalLineTo(4.01f)
+            moveTo(4f, 12f)
+            horizontalLineTo(4.01f)
+            moveTo(4f, 17.5f)
+            horizontalLineTo(4.01f)
+        }
+    }
+
+    val Back: ImageVector = icon("Back") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(19f, 12f)
+            horizontalLineTo(5.5f)
+            moveTo(11f, 6.5f)
+            lineTo(5.5f, 12f)
+            lineTo(11f, 17.5f)
+        }
+    }
+
+    val Sun: ImageVector = icon("Sun") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+        ) {
+            moveTo(12f, 8f)
+            arcToRelative(4f, 4f, 0f, true, true, 0f, 8f)
+            arcToRelative(4f, 4f, 0f, true, true, 0f, -8f)
+            moveTo(12f, 2.5f)
+            verticalLineTo(4.5f)
+            moveTo(12f, 19.5f)
+            verticalLineTo(21.5f)
+            moveTo(4.5f, 12f)
+            horizontalLineTo(2.5f)
+            moveTo(21.5f, 12f)
+            horizontalLineTo(19.5f)
+            moveTo(6.3f, 6.3f)
+            lineTo(4.9f, 4.9f)
+            moveTo(19.1f, 19.1f)
+            lineTo(17.7f, 17.7f)
+            moveTo(17.7f, 6.3f)
+            lineTo(19.1f, 4.9f)
+            moveTo(4.9f, 19.1f)
+            lineTo(6.3f, 17.7f)
+        }
+    }
+
+    val Moon: ImageVector = icon("Moon") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(19.5f, 14.5f)
+            arcToRelative(7.5f, 7.5f, 0f, true, true, -10f, -10f)
+            arcToRelative(6f, 6f, 0f, false, false, 10f, 10f)
+            close()
+        }
+    }
 }
