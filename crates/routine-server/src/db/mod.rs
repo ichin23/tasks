@@ -1,5 +1,7 @@
 mod oauth;
 pub use oauth::*;
+mod workouts;
+pub use workouts::WorkoutDbError;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, Utc};
