@@ -14,6 +14,14 @@ import com.pedro.routine.model.SseEvent
 import com.pedro.routine.model.TimeBlock
 import com.pedro.routine.model.TimeWindow
 import com.pedro.routine.model.UpsertHabitRequest
+import com.pedro.routine.model.UpsertSetLogRequest
+import com.pedro.routine.model.ExerciseHistoryResponse
+import com.pedro.routine.model.WorkoutBlockAction
+import com.pedro.routine.model.WorkoutDashboardResponse
+import com.pedro.routine.model.WorkoutFinishSummary
+import com.pedro.routine.model.WorkoutSessionDetail
+import com.pedro.routine.model.WorkoutSessionStatus
+import com.pedro.routine.model.WorkoutSetLog
 import com.pedro.routine.model.durationMinutes
 import com.pedro.routine.model.shouldCompleteWholeTask
 import com.pedro.routine.model.todayLocal
@@ -55,6 +63,13 @@ data class RoutineUiState(
     val editingPdfProposalId: String? = null,
     val editingTimetable: ParsedTimetable? = null,
     val banner: BannerFeedback? = null,
+    val workoutDashboard: WorkoutDashboardResponse? = null,
+    val activeWorkoutSession: WorkoutSessionDetail? = null,
+    val isUploadingWorkoutPdf: Boolean = false,
+    val isLoadingExerciseHistory: Boolean = false,
+    val selectedExerciseHistory: ExerciseHistoryResponse? = null,
+    val editingCompletedSession: WorkoutSessionDetail? = null,
+    val workoutFinishSummary: WorkoutFinishSummary? = null,
 )
 
 class InFlightGuard {
@@ -65,6 +80,8 @@ class InFlightGuard {
     fun release(key: String) {
         activeKeys.remove(key)
     }
+
+    fun isEmpty(): Boolean = activeKeys.isEmpty()
 }
 
 class RoutineStore(
@@ -78,6 +95,8 @@ class RoutineStore(
     private var sseJob: Job? = null
     private val inFlightBlocks = InFlightGuard()
     private val inFlightTasks = InFlightGuard()
+    private val inFlightWorkoutStart = InFlightGuard()
+    private val inFlightWorkoutSets = InFlightGuard()
 
     init {
         val cfg = _state.value.config
@@ -134,6 +153,10 @@ class RoutineStore(
         _state.update { it.copy(banner = null) }
     }
 
+    fun showError(message: String) {
+        _state.update { it.copy(banner = BannerFeedback(message = message, isError = true)) }
+    }
+
     fun refreshAll() {
         val client = apiClient ?: run {
             _state.update {
@@ -152,14 +175,22 @@ class RoutineStore(
                 val health = client.health()
                 val ov = client.overview()
                 val history = runCatching { client.chatHistory(80) }.getOrElse { _state.value.chatMessages }
+                val workouts = runCatching { client.workoutDashboard() }.getOrElse { _state.value.workoutDashboard }
                 val pdfProposal = ov.pendingProposals.firstOrNull { it.payload is ProposalPayload.PdfImport }
                 _state.update { current ->
+                    val refreshedActive = when {
+                        current.activeWorkoutSession == null -> null
+                        !inFlightWorkoutSets.isEmpty() -> current.activeWorkoutSession
+                        else -> workouts?.activeSession
+                    }
                     current.copy(
                         isLoading = false,
                         connectionStatus = ConnectionStatus.ONLINE,
                         llmProvider = health.llmProvider,
                         overview = ov,
                         chatMessages = history,
+                        workoutDashboard = workouts,
+                        activeWorkoutSession = refreshedActive,
                         editingPdfProposalId = current.editingPdfProposalId ?: pdfProposal?.id,
                         editingTimetable = current.editingTimetable
                             ?: (pdfProposal?.payload as? ProposalPayload.PdfImport)?.timetable,
@@ -677,6 +708,412 @@ class RoutineStore(
         _state.update { it.copy(editingTimetable = updated) }
     }
 
+    // ---------------- Workouts ----------------
+
+    fun refreshWorkouts() {
+        val client = apiClient ?: return
+        scope.launch {
+            runCatching { client.workoutDashboard() }.onSuccess { dash ->
+                _state.update { current ->
+                    val refreshedActive = when {
+                        current.activeWorkoutSession == null -> null
+                        !inFlightWorkoutSets.isEmpty() -> current.activeWorkoutSession
+                        else -> dash.activeSession
+                    }
+                    current.copy(
+                        workoutDashboard = dash,
+                        activeWorkoutSession = refreshedActive,
+                    )
+                }
+            }
+        }
+    }
+
+    fun uploadWorkoutPdf(pdfBytes: ByteArray, fileName: String) {
+        val client = apiClient ?: run {
+            _state.update {
+                it.copy(banner = BannerFeedback("Configure o servidor em Ajustes para importar a ficha.", isError = true))
+            }
+            return
+        }
+        scope.launch {
+            _state.update { it.copy(isUploadingWorkoutPdf = true, banner = null) }
+            try {
+                val preview = client.uploadWorkoutPdf(pdfBytes, fileName)
+                val dash = runCatching { client.workoutDashboard() }.getOrNull()
+                _state.update {
+                    it.copy(
+                        isUploadingWorkoutPdf = false,
+                        workoutDashboard = dash ?: it.workoutDashboard?.copy(draftProgram = preview),
+                        banner = BannerFeedback(
+                            "Ficha lida! ${preview.program.totalWeeks} semanas · ${preview.totalTemplates} treinos. Revise e ative.",
+                        ),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(
+                        isUploadingWorkoutPdf = false,
+                        banner = BannerFeedback("Erro ao ler ficha PDF: ${t.message}", isError = true),
+                    )
+                }
+            }
+        }
+    }
+
+    fun activateWorkoutProgram(
+        programId: String,
+        startTemplateOrder: Int? = null,
+        linkedHabitId: String? = null,
+    ) {
+        val client = apiClient ?: return
+        scope.launch {
+            try {
+                client.activateWorkoutProgram(programId, startTemplateOrder, linkedHabitId)
+                val dash = client.workoutDashboard()
+                _state.update {
+                    it.copy(
+                        workoutDashboard = dash,
+                        banner = BannerFeedback("Ficha de treino ativada!"),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Erro ao ativar ficha: ${t.message}", isError = true))
+                }
+            }
+        }
+    }
+
+    fun updateWorkoutProgramSettings(
+        programId: String,
+        currentTemplateOrder: Int? = null,
+        updateLinkedHabit: Boolean = false,
+        linkedHabitId: String? = null,
+    ) {
+        val client = apiClient ?: return
+        scope.launch {
+            try {
+                client.updateWorkoutProgramSettings(
+                    programId = programId,
+                    currentTemplateOrder = currentTemplateOrder,
+                    updateLinkedHabit = updateLinkedHabit,
+                    linkedHabitId = linkedHabitId,
+                )
+                val dash = client.workoutDashboard()
+                _state.update {
+                    it.copy(
+                        workoutDashboard = dash,
+                        banner = BannerFeedback("Configurações de treino atualizadas."),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Erro ao atualizar treino: ${t.message}", isError = true))
+                }
+            }
+        }
+    }
+
+    fun deleteWorkoutProgram(programId: String) {
+        val client = apiClient ?: return
+        scope.launch {
+            try {
+                client.deleteWorkoutProgram(programId)
+                val dash = client.workoutDashboard()
+                _state.update {
+                    it.copy(
+                        workoutDashboard = dash,
+                        banner = BannerFeedback("Ficha removida."),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Erro ao remover ficha: ${t.message}", isError = true))
+                }
+            }
+        }
+    }
+
+    fun startWorkoutSession(templateId: String, forceNew: Boolean = false) {
+        val client = apiClient ?: return
+        if (!inFlightWorkoutStart.tryAcquire("start")) return
+        scope.launch {
+            try {
+                val detail = client.startWorkoutSession(templateId, forceNew)
+                val dash = runCatching { client.workoutDashboard() }.getOrNull()
+                _state.update {
+                    it.copy(
+                        activeWorkoutSession = detail,
+                        workoutFinishSummary = null,
+                        workoutDashboard = dash ?: it.workoutDashboard,
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Erro ao iniciar treino: ${t.message}", isError = true))
+                }
+            } finally {
+                inFlightWorkoutStart.release("start")
+            }
+        }
+    }
+
+    fun resumeActiveWorkout(sessionId: String) {
+        val client = apiClient ?: return
+        scope.launch {
+            try {
+                val detail = client.getWorkoutSession(sessionId)
+                _state.update { it.copy(activeWorkoutSession = detail, workoutFinishSummary = null) }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Erro ao retomar treino: ${t.message}", isError = true))
+                }
+            }
+        }
+    }
+
+    fun minimizeActiveWorkout() {
+        _state.update { it.copy(activeWorkoutSession = null) }
+        refreshWorkouts()
+    }
+
+    fun upsertWorkoutSet(
+        sessionId: String,
+        exerciseId: String,
+        setNumber: Int,
+        weightKg: Double?,
+        reps: Int?,
+        note: String = "",
+        completed: Boolean = true,
+    ) {
+        val client = apiClient ?: return
+        val req = UpsertSetLogRequest(
+            sessionExerciseId = exerciseId,
+            setNumber = setNumber,
+            weightKg = weightKg,
+            reps = reps,
+            note = note,
+            completed = completed,
+        )
+
+        val setKey = "$sessionId:$exerciseId:$setNumber"
+        inFlightWorkoutSets.tryAcquire(setKey)
+        val wasEditing = _state.value.editingCompletedSession?.session?.id == sessionId
+        _state.update { cur ->
+            cur.copy(
+                activeWorkoutSession = cur.activeWorkoutSession
+                    ?.takeIf { it.session.id == sessionId }
+                    ?.withOptimisticSet(req)
+                    ?: cur.activeWorkoutSession,
+                editingCompletedSession = cur.editingCompletedSession
+                    ?.takeIf { it.session.id == sessionId }
+                    ?.withOptimisticSet(req)
+                    ?: cur.editingCompletedSession,
+            )
+        }
+
+        scope.launch {
+            try {
+                val resp = client.upsertWorkoutSet(sessionId, req)
+                _state.update { cur ->
+                    cur.copy(
+                        activeWorkoutSession = cur.activeWorkoutSession
+                            ?.takeIf { it.session.id == sessionId }
+                            ?.withServerSet(resp.setLog, resp.session)
+                            ?: cur.activeWorkoutSession,
+                        editingCompletedSession = cur.editingCompletedSession
+                            ?.takeIf { it.session.id == sessionId }
+                            ?.withServerSet(resp.setLog, resp.session)
+                            ?: cur.editingCompletedSession,
+                    )
+                }
+                if (wasEditing) {
+                    refreshWorkouts()
+                }
+            } catch (t: Throwable) {
+                val serverTruth = runCatching { client.getWorkoutSession(sessionId) }.getOrNull()
+                _state.update { cur ->
+                    cur.copy(
+                        activeWorkoutSession = if (cur.activeWorkoutSession?.session?.id == sessionId && serverTruth != null) {
+                            serverTruth
+                        } else {
+                            cur.activeWorkoutSession
+                        },
+                        editingCompletedSession = if (cur.editingCompletedSession?.session?.id == sessionId && serverTruth != null) {
+                            serverTruth
+                        } else {
+                            cur.editingCompletedSession
+                        },
+                        banner = BannerFeedback("Falha ao salvar série: ${t.message}", isError = true),
+                    )
+                }
+            } finally {
+                inFlightWorkoutSets.release(setKey)
+            }
+        }
+    }
+
+    fun deleteWorkoutSet(sessionId: String, setId: String) {
+        val client = apiClient ?: return
+        scope.launch {
+            try {
+                val updated = client.deleteWorkoutSet(sessionId, setId)
+                _state.update { cur ->
+                    cur.copy(
+                        activeWorkoutSession = if (cur.activeWorkoutSession?.session?.id == sessionId) {
+                            updated
+                        } else {
+                            cur.activeWorkoutSession
+                        },
+                        editingCompletedSession = if (cur.editingCompletedSession?.session?.id == sessionId) {
+                            updated
+                        } else {
+                            cur.editingCompletedSession
+                        },
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Erro ao remover série: ${t.message}", isError = true))
+                }
+            }
+        }
+    }
+
+    fun applyWorkoutBlockAction(
+        sessionId: String,
+        blockId: String,
+        action: WorkoutBlockAction,
+        skipReason: String? = null,
+    ) {
+        val client = apiClient ?: return
+        scope.launch {
+            try {
+                val updated = client.applyWorkoutBlockAction(sessionId, blockId, action, skipReason)
+                _state.update { cur ->
+                    val shouldUpdate = cur.activeWorkoutSession?.session?.id == sessionId &&
+                        updated.session.status == WorkoutSessionStatus.IN_PROGRESS
+                    cur.copy(
+                        activeWorkoutSession = if (shouldUpdate) updated else cur.activeWorkoutSession,
+                        banner = if (action == WorkoutBlockAction.DEFER) {
+                            BannerFeedback("Bloco movido para o final do treino.")
+                        } else {
+                            cur.banner
+                        },
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Ação no bloco não concluída: ${t.message}", isError = true))
+                }
+            }
+        }
+    }
+
+    fun finishWorkoutSession(sessionId: String, abandon: Boolean = false, notes: String = "") {
+        val client = apiClient ?: return
+        scope.launch {
+            try {
+                val summary = client.finishWorkoutSession(sessionId, abandon, notes)
+                val ov = runCatching { client.overview() }.getOrNull()
+                val dash = runCatching { client.workoutDashboard() }.getOrNull()
+                _state.update { cur ->
+                    cur.copy(
+                        activeWorkoutSession = null,
+                        workoutFinishSummary = if (abandon) null else summary,
+                        overview = ov ?: cur.overview,
+                        workoutDashboard = dash ?: cur.workoutDashboard,
+                        banner = if (abandon) BannerFeedback("Treino descartado.") else cur.banner,
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Erro ao encerrar treino: ${t.message}", isError = true))
+                }
+            }
+        }
+    }
+
+    fun dismissWorkoutFinishSummary() {
+        _state.update { it.copy(workoutFinishSummary = null) }
+    }
+
+    fun loadExerciseHistory(canonicalKey: String) {
+        val client = apiClient ?: return
+        scope.launch {
+            _state.update { it.copy(isLoadingExerciseHistory = true) }
+            try {
+                val hist = client.exerciseHistory(canonicalKey)
+                _state.update {
+                    it.copy(isLoadingExerciseHistory = false, selectedExerciseHistory = hist)
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(
+                        isLoadingExerciseHistory = false,
+                        banner = BannerFeedback("Erro ao carregar histórico: ${t.message}", isError = true),
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearSelectedExerciseHistory() {
+        _state.update { it.copy(selectedExerciseHistory = null) }
+    }
+
+    fun openCompletedSessionForEdit(sessionId: String) {
+        val client = apiClient ?: return
+        scope.launch {
+            try {
+                val detail = client.getWorkoutSession(sessionId)
+                _state.update { it.copy(editingCompletedSession = detail) }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Erro ao abrir sessão: ${t.message}", isError = true))
+                }
+            }
+        }
+    }
+
+    fun closeEditingCompletedSession() {
+        _state.update { it.copy(editingCompletedSession = null) }
+        refreshWorkouts()
+    }
+
+    fun deleteWorkoutSession(sessionId: String) {
+        val client = apiClient ?: return
+        scope.launch {
+            try {
+                client.deleteWorkoutSession(sessionId)
+                val ov = runCatching { client.overview() }.getOrNull()
+                val dash = runCatching { client.workoutDashboard() }.getOrNull()
+                _state.update { cur ->
+                    cur.copy(
+                        editingCompletedSession = if (cur.editingCompletedSession?.session?.id == sessionId) {
+                            null
+                        } else {
+                            cur.editingCompletedSession
+                        },
+                        activeWorkoutSession = if (cur.activeWorkoutSession?.session?.id == sessionId) {
+                            null
+                        } else {
+                            cur.activeWorkoutSession
+                        },
+                        overview = ov ?: cur.overview,
+                        workoutDashboard = dash ?: cur.workoutDashboard,
+                        banner = BannerFeedback("Treino excluído e recordes recalculados."),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Erro ao excluir treino: ${t.message}", isError = true))
+                }
+            }
+        }
+    }
+
     fun close() {
         disconnect()
     }
@@ -742,3 +1179,56 @@ class RoutineStore(
         apiClient = null
     }
 }
+
+private fun WorkoutSessionDetail.withOptimisticSet(req: UpsertSetLogRequest): WorkoutSessionDetail =
+    copy(
+        blocks = blocks.map { bd ->
+            bd.copy(
+                exercises = bd.exercises.map { ed ->
+                    if (ed.exercise.id != req.sessionExerciseId) {
+                        ed
+                    } else {
+                        val existing = ed.sets.firstOrNull { it.setNumber == req.setNumber }
+                        val updatedLog = (existing ?: WorkoutSetLog(
+                            id = "optimistic-${req.sessionExerciseId}-${req.setNumber}",
+                            sessionId = session.id,
+                            sessionBlockId = bd.block.id,
+                            sessionExerciseId = req.sessionExerciseId,
+                            exerciseCanonicalKey = ed.exercise.canonicalKey,
+                            exerciseDisplayName = ed.exercise.displayName,
+                            setNumber = req.setNumber,
+                        )).copy(
+                            weightKg = req.weightKg,
+                            reps = req.reps,
+                            note = req.note,
+                            completed = req.completed,
+                        )
+                        val nextSets = (ed.sets.filterNot { it.setNumber == req.setNumber } + updatedLog)
+                            .sortedBy { it.setNumber }
+                        ed.copy(sets = nextSets)
+                    }
+                },
+            )
+        },
+    )
+
+private fun WorkoutSessionDetail.withServerSet(
+    setLog: WorkoutSetLog,
+    updatedSession: com.pedro.routine.model.WorkoutSession,
+): WorkoutSessionDetail =
+    copy(
+        session = updatedSession,
+        blocks = blocks.map { bd ->
+            bd.copy(
+                exercises = bd.exercises.map { ed ->
+                    if (ed.exercise.id != setLog.sessionExerciseId) {
+                        ed
+                    } else {
+                        val nextSets = (ed.sets.filterNot { it.setNumber == setLog.setNumber } + setLog)
+                            .sortedBy { it.setNumber }
+                        ed.copy(sets = nextSets)
+                    }
+                },
+            )
+        },
+    )

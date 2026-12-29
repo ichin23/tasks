@@ -17,24 +17,29 @@ import androidx.compose.runtime.getValue
 import com.pedro.routine.state.ConfigStorage
 import com.pedro.routine.state.RoutineAppConfig
 import com.pedro.routine.state.RoutineStore
+import com.pedro.routine.ui.PdfPickTarget
 import com.pedro.routine.ui.RoutineApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var store: RoutineStore
+    private var pendingPdfTarget: PdfPickTarget = PdfPickTarget.TIMETABLE
     private var pendingPdfHint: String? = null
 
     private val pdfPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) {
-            handlePickedPdf(uri, pendingPdfHint)
+            handlePickedPdf(uri, pendingPdfTarget, pendingPdfHint)
         }
+        pendingPdfTarget = PdfPickTarget.TIMETABLE
         pendingPdfHint = null
     }
 
@@ -64,7 +69,8 @@ class MainActivity : ComponentActivity() {
 
             RoutineApp(
                 store = store,
-                onRequestPdfPick = { hint ->
+                onRequestPdfPick = { target, hint ->
+                    pendingPdfTarget = target
                     pendingPdfHint = hint
                     pdfPickerLauncher.launch(arrayOf("application/pdf"))
                 },
@@ -83,17 +89,34 @@ class MainActivity : ComponentActivity() {
         appScope.cancel()
     }
 
-    private fun handlePickedPdf(uri: Uri, hint: String?) {
-        val fileName = resolveFileName(uri) ?: "horario.pdf"
-        val bytes = runCatching {
-            contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        }.getOrNull() ?: return
+    private fun handlePickedPdf(uri: Uri, target: PdfPickTarget, hint: String?) {
+        val defaultName = if (target == PdfPickTarget.WORKOUT) "ficha-treino.pdf" else "horario.pdf"
+        appScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fileName = resolveFileName(uri) ?: defaultName
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("Arquivo PDF vazio ou inacessível.")
+                    fileName to bytes
+                }
+            }
+            loaded.onSuccess { (fileName, bytes) ->
+                when (target) {
+                    PdfPickTarget.TIMETABLE -> store.uploadPdfTimetable(
+                        pdfBytes = bytes,
+                        fileName = fileName,
+                        hint = hint,
+                    )
 
-        store.uploadPdfTimetable(
-            pdfBytes = bytes,
-            fileName = fileName,
-            hint = hint,
-        )
+                    PdfPickTarget.WORKOUT -> store.uploadWorkoutPdf(
+                        pdfBytes = bytes,
+                        fileName = fileName,
+                    )
+                }
+            }.onFailure { err ->
+                store.showError("Não foi possível ler o PDF selecionado: ${err.message ?: "erro de leitura"}")
+            }
+        }
     }
 
     private fun resolveFileName(uri: Uri): String? {

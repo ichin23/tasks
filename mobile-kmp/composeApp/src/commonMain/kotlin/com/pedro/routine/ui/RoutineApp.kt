@@ -51,12 +51,18 @@ import com.pedro.routine.ui.screens.ProjectsAndCoursesScreen
 import com.pedro.routine.ui.screens.SettingsScreen
 import com.pedro.routine.ui.screens.TodayScreen
 import com.pedro.routine.ui.screens.WeekScreen
+import com.pedro.routine.ui.screens.WorkoutSessionScreen
 import com.pedro.routine.ui.theme.RoutineIcons
 import com.pedro.routine.ui.theme.RoutineRadius
 import com.pedro.routine.ui.theme.RoutineTheme
 import com.pedro.routine.ui.theme.atmosphericBackground
 import com.pedro.routine.ui.theme.rememberMinuteTickInstant
 import com.pedro.routine.ui.theme.tactileCard
+
+enum class PdfPickTarget {
+    TIMETABLE,
+    WORKOUT,
+}
 
 enum class MobileDestination(val label: String) {
     TODAY("Hoje"),
@@ -68,7 +74,7 @@ enum class MobileDestination(val label: String) {
 @Composable
 fun RoutineApp(
     store: RoutineStore,
-    onRequestPdfPick: (hint: String?) -> Unit,
+    onRequestPdfPick: (target: PdfPickTarget, hint: String?) -> Unit,
     platformBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
 ) {
     val state by store.state.collectAsState()
@@ -100,15 +106,37 @@ fun RoutineApp(
         } ?: todayBlocks.firstOrNull { it.status != BlockStatus.COMPLETED && it.kind != BlockKind.SLEEP }
     }
 
-    // Intercept system back button when Settings is open (FocusSessionScreen handles its own back)
-    platformBackHandler(showSettings && activeFocusSnapshot == null) {
+    val workoutOverlayVisible = state.activeWorkoutSession != null || state.workoutFinishSummary != null
+
+    fun handleStartFocusBlock(block: TimeBlock) {
+        val dash = state.workoutDashboard
+        val linkedHabitId = dash?.activeProgram?.linkedHabitId
+        if (block.kind == BlockKind.HABIT && linkedHabitId != null && block.refId == linkedHabitId) {
+            val activeSess = dash.activeSession
+            val nextTpl = dash.nextWorkout?.template
+            when {
+                activeSess != null -> {
+                    store.resumeActiveWorkout(activeSess.session.id)
+                    return
+                }
+                nextTpl != null -> {
+                    store.startWorkoutSession(nextTpl.id)
+                    return
+                }
+            }
+        }
+        activeFocusSnapshot = block
+    }
+
+    // Intercept system back button when Settings is open (FocusSessionScreen & WorkoutSessionScreen handle their own back)
+    platformBackHandler(showSettings && activeFocusSnapshot == null && !workoutOverlayVisible) {
         showSettings = false
     }
 
     RoutineTheme(darkTheme = state.config.darkTheme) {
         val density = LocalDensity.current
         val isImeVisible = WindowInsets.ime.getBottom(density) > 0
-        val dockVisible = !showSettings && activeFocusSnapshot == null && !isImeVisible
+        val dockVisible = !showSettings && activeFocusSnapshot == null && !workoutOverlayVisible && !isImeVisible
 
         Box(
             modifier = Modifier
@@ -145,7 +173,7 @@ fun RoutineApp(
                                 }
                             },
                             onToggleBlockLock = { block -> store.setBlockLocked(block.id, !block.isLocked) },
-                            onStartFocus = { block -> activeFocusSnapshot = block },
+                            onStartFocus = { block -> handleStartFocusBlock(block) },
                             onApproveProposal = { prop -> store.approveProposal(prop) },
                             onRejectProposal = { id -> store.rejectProposal(id) },
                             onOpenSettings = { showSettings = true },
@@ -159,9 +187,11 @@ fun RoutineApp(
                                 destination = MobileDestination.PLANS
                             },
                             onOpenPlansTab = { tabIdx ->
-                                plansInitialTab = tabIdx.coerceIn(0, 2)
+                                plansInitialTab = tabIdx.coerceIn(0, 3)
                                 destination = MobileDestination.PLANS
                             },
+                            onStartWorkoutTemplate = { tplId -> store.startWorkoutSession(tplId) },
+                            onResumeWorkoutSession = { sid -> store.resumeActiveWorkout(sid) },
                         )
 
                         MobileDestination.WEEK -> WeekScreen(
@@ -180,13 +210,14 @@ fun RoutineApp(
                                     store.reportTaskDelay(taskId, extraMinutes = extra)
                                 }
                             },
-                            onStartFocus = { block -> activeFocusSnapshot = block },
+                            onStartFocus = { block -> handleStartFocusBlock(block) },
                         )
 
                         MobileDestination.PLANS -> ProjectsAndCoursesScreen(
                             state = state,
                             initialTab = plansInitialTab,
                             focusedProjectId = focusedProjectId,
+                            platformBackHandler = platformBackHandler,
                             onFocusedProjectConsumed = { focusedProjectId = null },
                             onCreateProject = { name, prio -> store.createProject(name, prio) },
                             onUpdateProjectPriority = { id, prio -> store.updateProjectPriority(id, prio) },
@@ -198,10 +229,28 @@ fun RoutineApp(
                                 destination = MobileDestination.AGENT
                             },
                             onCreateHabit = { name, mins, target -> store.createHabit(name, mins, target) },
-                            onPickPdf = onRequestPdfPick,
+                            onPickPdf = { hint -> onRequestPdfPick(PdfPickTarget.TIMETABLE, hint) },
                             onUpdateTimetable = { store.updateEditingTimetable(it) },
                             onConfirmPdfProposal = { prop, tt -> store.approveProposal(prop, tt) },
                             onRejectProposal = { id -> store.rejectProposal(id) },
+                            onPickWorkoutPdf = { onRequestPdfPick(PdfPickTarget.WORKOUT, null) },
+                            onActivateWorkoutProgram = { pid, startOrder, hid ->
+                                store.activateWorkoutProgram(pid, startOrder, hid)
+                            },
+                            onDeleteWorkoutProgram = { pid -> store.deleteWorkoutProgram(pid) },
+                            onUpdateWorkoutProgramSettings = { pid, order, updHabit, hid ->
+                                store.updateWorkoutProgramSettings(pid, order, updHabit, hid)
+                            },
+                            onStartWorkout = { tplId -> store.startWorkoutSession(tplId) },
+                            onResumeWorkout = { sid -> store.resumeActiveWorkout(sid) },
+                            onLoadExerciseHistory = { key -> store.loadExerciseHistory(key) },
+                            onCloseExerciseHistory = { store.clearSelectedExerciseHistory() },
+                            onOpenCompletedSession = { sid -> store.openCompletedSessionForEdit(sid) },
+                            onCloseEditingSession = { store.closeEditingCompletedSession() },
+                            onUpsertCompletedSet = { sid, exId, setNum, w, r, note, done ->
+                                store.upsertWorkoutSet(sid, exId, setNum, w, r, note, done)
+                            },
+                            onDeleteCompletedSession = { sid -> store.deleteWorkoutSession(sid) },
                         )
 
                         MobileDestination.AGENT -> AgentChatScreen(
@@ -211,7 +260,7 @@ fun RoutineApp(
                             onSendMessage = { store.sendChat(it) },
                             onUndo = { store.undoLastChange() },
                             onReschedule = { store.rescheduleNow() },
-                            onPickPdf = { onRequestPdfPick(null) },
+                            onPickPdf = { onRequestPdfPick(PdfPickTarget.TIMETABLE, null) },
                         )
                     }
                 }
@@ -233,28 +282,6 @@ fun RoutineApp(
                     onSelect = { destination = it },
                     onQuickAdd = { showQuickAdd = true },
                 )
-            }
-
-            // Contextual feedback banner with Undo
-            AnimatedVisibility(
-                visible = state.banner != null,
-                enter = fadeIn() + slideInVertically { -it },
-                exit = fadeOut() + slideOutVertically { -it },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                state.banner?.let { banner ->
-                    FeedbackBannerBar(
-                        banner = banner,
-                        onUndo = {
-                            store.undoLastChange()
-                            store.dismissBanner()
-                        },
-                        onDismiss = { store.dismissBanner() },
-                    )
-                }
             }
 
             // Full-screen Focus Session Overlay (snapshot-backed so SSE reschedules never drop active focus)
@@ -292,6 +319,60 @@ fun RoutineApp(
                 }
             }
 
+            // Full-screen Guided Workout Session Overlay
+            AnimatedVisibility(
+                visible = workoutOverlayVisible,
+                enter = fadeIn() + slideInVertically { it / 6 },
+                exit = fadeOut() + slideOutVertically { it / 6 },
+            ) {
+                val activeSess = state.activeWorkoutSession
+                WorkoutSessionScreen(
+                    session = activeSess,
+                    finishSummary = state.workoutFinishSummary,
+                    platformBackHandler = platformBackHandler,
+                    onMinimize = { store.minimizeActiveWorkout() },
+                    onUpsertSet = { exId, setNum, weight, reps, note, done ->
+                        activeSess?.let { s ->
+                            store.upsertWorkoutSet(s.session.id, exId, setNum, weight, reps, note, done)
+                        }
+                    },
+                    onDeleteSet = { setId ->
+                        activeSess?.let { s -> store.deleteWorkoutSet(s.session.id, setId) }
+                    },
+                    onBlockAction = { blockId, action, reason ->
+                        activeSess?.let { s ->
+                            store.applyWorkoutBlockAction(s.session.id, blockId, action, reason)
+                        }
+                    },
+                    onFinishSession = { abandon, notes ->
+                        activeSess?.let { s -> store.finishWorkoutSession(s.session.id, abandon, notes) }
+                    },
+                    onDismissFinishSummary = { store.dismissWorkoutFinishSummary() },
+                )
+            }
+
+            // Contextual feedback banner with Undo (rendered ABOVE full-screen overlays so mid-workout errors/toasts are visible)
+            AnimatedVisibility(
+                visible = state.banner != null,
+                enter = fadeIn() + slideInVertically { -it },
+                exit = fadeOut() + slideOutVertically { -it },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                state.banner?.let { banner ->
+                    FeedbackBannerBar(
+                        banner = banner,
+                        onUndo = {
+                            store.undoLastChange()
+                            store.dismissBanner()
+                        },
+                        onDismiss = { store.dismissBanner() },
+                    )
+                }
+            }
+
             if (showQuickAdd) {
                 QuickAddSheet(
                     projects = state.overview?.projects.orEmpty(),
@@ -304,8 +385,8 @@ fun RoutineApp(
                     },
                     onCreateProject = { name, prio -> store.createProject(name, prio) },
                     onCreateHabit = { name, mins, target -> store.createHabit(name, mins, target) },
-                    onPickPdf = { onRequestPdfPick(null) },
-                    onStartFocus = { block -> activeFocusSnapshot = block },
+                    onPickPdf = { onRequestPdfPick(PdfPickTarget.TIMETABLE, null) },
+                    onStartFocus = { block -> handleStartFocusBlock(block) },
                 )
             }
         }

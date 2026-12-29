@@ -80,6 +80,7 @@ fun ProjectsAndCoursesScreen(
     state: RoutineUiState,
     initialTab: Int = 0,
     focusedProjectId: String? = null,
+    platformBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
     onFocusedProjectConsumed: () -> Unit = {},
     onCreateProject: (String, Priority) -> Unit,
     onUpdateProjectPriority: (String, Priority) -> Unit,
@@ -92,9 +93,21 @@ fun ProjectsAndCoursesScreen(
     onUpdateTimetable: (ParsedTimetable) -> Unit,
     onConfirmPdfProposal: (PendingProposal, ParsedTimetable) -> Unit,
     onRejectProposal: (String) -> Unit,
+    onPickWorkoutPdf: () -> Unit = {},
+    onActivateWorkoutProgram: (programId: String, startTemplateOrder: Int, linkedHabitId: String?) -> Unit = { _, _, _ -> },
+    onDeleteWorkoutProgram: (programId: String) -> Unit = {},
+    onUpdateWorkoutProgramSettings: (programId: String, currentTemplateOrder: Int?, updateLinkedHabit: Boolean, linkedHabitId: String?) -> Unit = { _, _, _, _ -> },
+    onStartWorkout: (templateId: String) -> Unit = {},
+    onResumeWorkout: (sessionId: String) -> Unit = {},
+    onLoadExerciseHistory: (canonicalKey: String) -> Unit = {},
+    onCloseExerciseHistory: () -> Unit = {},
+    onOpenCompletedSession: (sessionId: String) -> Unit = {},
+    onCloseEditingSession: () -> Unit = {},
+    onUpsertCompletedSet: (sessionId: String, exerciseId: String, setNumber: Int, weightKg: Double?, reps: Int?, note: String, completed: Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
+    onDeleteCompletedSession: (sessionId: String) -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
-    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
 
     Column(
         modifier = Modifier
@@ -115,7 +128,7 @@ fun ProjectsAndCoursesScreen(
             )
 
             SegmentedPillTabs(
-                labels = listOf("Projetos", "Hábitos", "Aulas"),
+                labels = listOf("Projetos", "Hábitos", "Aulas", "Treinos"),
                 selectedIndex = selectedTab,
                 onSelect = { selectedTab = it },
                 modifier = Modifier.fillMaxWidth(),
@@ -140,12 +153,29 @@ fun ProjectsAndCoursesScreen(
                 onCreateHabit = onCreateHabit,
             )
 
-            else -> CoursesAndPdfTab(
+            2 -> CoursesAndPdfTab(
                 state = state,
                 onPickPdf = onPickPdf,
                 onUpdateTimetable = onUpdateTimetable,
                 onConfirmPdfProposal = onConfirmPdfProposal,
                 onRejectProposal = onRejectProposal,
+            )
+
+            else -> WorkoutsTabContent(
+                state = state,
+                platformBackHandler = platformBackHandler,
+                onPickWorkoutPdf = onPickWorkoutPdf,
+                onActivateProgram = onActivateWorkoutProgram,
+                onDeleteProgram = onDeleteWorkoutProgram,
+                onUpdateProgramSettings = onUpdateWorkoutProgramSettings,
+                onStartWorkout = onStartWorkout,
+                onResumeWorkout = onResumeWorkout,
+                onLoadExerciseHistory = onLoadExerciseHistory,
+                onCloseExerciseHistory = onCloseExerciseHistory,
+                onOpenCompletedSession = onOpenCompletedSession,
+                onCloseEditingSession = onCloseEditingSession,
+                onUpsertCompletedSet = onUpsertCompletedSet,
+                onDeleteCompletedSession = onDeleteCompletedSession,
             )
         }
     }

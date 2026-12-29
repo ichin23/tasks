@@ -6,11 +6,13 @@ import com.pedro.routine.model.ChatRequest
 import com.pedro.routine.model.ChatResponse
 import com.pedro.routine.model.CreateProjectRequest
 import com.pedro.routine.model.CreateTaskRequest
+import com.pedro.routine.model.ExerciseHistoryResponse
 import com.pedro.routine.model.HealthResponse
 import com.pedro.routine.model.ParsedTimetable
 import com.pedro.routine.model.PendingProposal
 import com.pedro.routine.model.Priority
 import com.pedro.routine.model.Project
+import com.pedro.routine.model.ProposalActionResponse
 import com.pedro.routine.model.RecurringHabit
 import com.pedro.routine.model.RescheduleResponse
 import com.pedro.routine.model.RoutineJson
@@ -19,11 +21,19 @@ import com.pedro.routine.model.SseEvent
 import com.pedro.routine.model.Task
 import com.pedro.routine.model.UndoResponse
 import com.pedro.routine.model.UpsertHabitRequest
-import com.pedro.routine.model.ProposalActionResponse
+import com.pedro.routine.model.UpsertSetLogRequest
+import com.pedro.routine.model.UpsertSetLogResponse
+import com.pedro.routine.model.WorkoutBlockAction
+import com.pedro.routine.model.WorkoutDashboardResponse
+import com.pedro.routine.model.WorkoutFinishSummary
+import com.pedro.routine.model.WorkoutProgram
+import com.pedro.routine.model.WorkoutProgramPreview
+import com.pedro.routine.model.WorkoutSessionDetail
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.delete
 import io.ktor.client.request.forms.MultiPartFormDataContent
 import io.ktor.client.request.forms.formData
 import io.ktor.client.request.get
@@ -31,6 +41,7 @@ import io.ktor.client.request.header
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.prepareGet
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
@@ -49,6 +60,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 
 sealed interface SseStreamMessage {
     data object Connected : SseStreamMessage
@@ -92,9 +106,21 @@ class RoutineApiClient(
         }
     }
 
+    private val uploadClient = HttpClient {
+        install(ContentNegotiation) {
+            json(RoutineJson)
+        }
+        install(HttpTimeout) {
+            connectTimeoutMillis = 20_000
+            requestTimeoutMillis = 180_000
+            socketTimeoutMillis = 180_000
+        }
+    }
+
     fun close() {
         client.close()
         sseClient.close()
+        uploadClient.close()
     }
 
     suspend fun health(): HealthResponse {
@@ -267,6 +293,168 @@ class RoutineApiClient(
         return decodeOrThrow(resp)
     }
 
+    // ---------------- Workouts ----------------
+
+    suspend fun workoutDashboard(): WorkoutDashboardResponse {
+        val resp = client.get("$normalizedBaseUrl/api/v1/workouts/dashboard") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun uploadWorkoutPdf(
+        pdfBytes: ByteArray,
+        fileName: String,
+    ): WorkoutProgramPreview {
+        val resp = uploadClient.post("$normalizedBaseUrl/api/v1/workouts/import-pdf") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            setBody(
+                MultiPartFormDataContent(
+                    formData {
+                        append(
+                            key = "file",
+                            value = pdfBytes,
+                            headers = Headers.build {
+                                append(HttpHeaders.ContentType, "application/pdf")
+                                append(HttpHeaders.ContentDisposition, "filename=\"$fileName\"")
+                            },
+                        )
+                    },
+                ),
+            )
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun activateWorkoutProgram(
+        programId: String,
+        startTemplateOrder: Int? = null,
+        linkedHabitId: String? = null,
+    ): WorkoutProgram {
+        val resp = client.post("$normalizedBaseUrl/api/v1/workouts/programs/$programId/activate") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(
+                ActivateProgramBody(
+                    startTemplateOrder = startTemplateOrder,
+                    linkedHabitId = linkedHabitId,
+                ),
+            )
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun updateWorkoutProgramSettings(
+        programId: String,
+        currentTemplateOrder: Int? = null,
+        updateLinkedHabit: Boolean = false,
+        linkedHabitId: String? = null,
+    ): WorkoutProgram {
+        val payload = buildJsonObject {
+            if (currentTemplateOrder != null) {
+                put("current_template_order", JsonPrimitive(currentTemplateOrder))
+            }
+            if (updateLinkedHabit) {
+                put(
+                    "linked_habit_id",
+                    if (linkedHabitId != null) JsonPrimitive(linkedHabitId) else JsonNull,
+                )
+            }
+        }
+        val resp = client.patch("$normalizedBaseUrl/api/v1/workouts/programs/$programId/settings") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(payload)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun deleteWorkoutProgram(programId: String) {
+        val resp = client.delete("$normalizedBaseUrl/api/v1/workouts/programs/$programId") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        ensureSuccess(resp)
+    }
+
+    suspend fun exerciseHistory(canonicalKey: String): ExerciseHistoryResponse {
+        val resp = client.get("$normalizedBaseUrl/api/v1/workouts/exercises/$canonicalKey/history") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun startWorkoutSession(
+        templateId: String,
+        forceNew: Boolean = false,
+    ): WorkoutSessionDetail {
+        val resp = client.post("$normalizedBaseUrl/api/v1/workouts/sessions") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(StartSessionBody(templateId = templateId, forceNew = forceNew))
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun getWorkoutSession(sessionId: String): WorkoutSessionDetail {
+        val resp = client.get("$normalizedBaseUrl/api/v1/workouts/sessions/$sessionId") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun upsertWorkoutSet(
+        sessionId: String,
+        req: UpsertSetLogRequest,
+    ): UpsertSetLogResponse {
+        val resp = client.put("$normalizedBaseUrl/api/v1/workouts/sessions/$sessionId/sets") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun deleteWorkoutSet(sessionId: String, setId: String): WorkoutSessionDetail {
+        val resp = client.delete("$normalizedBaseUrl/api/v1/workouts/sessions/$sessionId/sets/$setId") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun applyWorkoutBlockAction(
+        sessionId: String,
+        blockId: String,
+        action: WorkoutBlockAction,
+        skipReason: String? = null,
+    ): WorkoutSessionDetail {
+        val resp = client.patch("$normalizedBaseUrl/api/v1/workouts/sessions/$sessionId/blocks/$blockId") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(BlockActionBody(action = action, skipReason = skipReason))
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun finishWorkoutSession(
+        sessionId: String,
+        abandon: Boolean = false,
+        notes: String = "",
+    ): WorkoutFinishSummary {
+        val resp = client.post("$normalizedBaseUrl/api/v1/workouts/sessions/$sessionId/finish") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(FinishSessionBody(abandon = abandon, notes = notes))
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun deleteWorkoutSession(sessionId: String) {
+        val resp = client.delete("$normalizedBaseUrl/api/v1/workouts/sessions/$sessionId") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        ensureSuccess(resp)
+    }
+
     /** Resilient SSE stream emitting live events from `/api/v1/events` with automatic reconnect. */
     fun observeSseEvents(): Flow<SseStreamMessage> = flow {
         val url = "$normalizedBaseUrl/api/v1/events"
@@ -352,5 +540,29 @@ class RoutineApiClient(
     @Serializable
     private data class ApproveProposalRequest(
         val timetable: ParsedTimetable,
+    )
+
+    @Serializable
+    private data class ActivateProgramBody(
+        @SerialName("start_template_order") val startTemplateOrder: Int? = null,
+        @SerialName("linked_habit_id") val linkedHabitId: String? = null,
+    )
+
+    @Serializable
+    private data class StartSessionBody(
+        @SerialName("template_id") val templateId: String,
+        @SerialName("force_new") val forceNew: Boolean = false,
+    )
+
+    @Serializable
+    private data class BlockActionBody(
+        val action: WorkoutBlockAction,
+        @SerialName("skip_reason") val skipReason: String? = null,
+    )
+
+    @Serializable
+    private data class FinishSessionBody(
+        val abandon: Boolean = false,
+        val notes: String = "",
     )
 }

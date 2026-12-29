@@ -7,3 +7,4 @@ pub mod llm;
 pub mod mcp;
 pub mod messaging;
 pub mod service;
+pub mod workouts;
