@@ -125,6 +125,7 @@ fun RoutineApp(
 
     LaunchedEffect(openQuickAddRequestId) {
         if (openQuickAddRequestId > 0) {
+            drawerOpen = false
             showSettings = false
             activeFocusSnapshot = null
             showQuickAdd = true
@@ -544,7 +545,7 @@ private fun RoutineDrawerMenu(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = "Routine",
+                    text = "Linity",
                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                     color = cs.onSurface,
                 )
