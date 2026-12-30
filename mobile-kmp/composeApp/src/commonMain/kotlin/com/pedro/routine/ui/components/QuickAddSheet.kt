@@ -38,11 +38,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.Color
+import com.pedro.routine.model.MediaKind
 import com.pedro.routine.model.Priority
 import com.pedro.routine.model.Project
 import com.pedro.routine.model.ProjectStatus
 import com.pedro.routine.model.TimeBlock
 import com.pedro.routine.model.formatLocalTime
+import com.pedro.routine.model.parseTagsInput
+import com.pedro.routine.ui.screens.mediaKindAccent
+import com.pedro.routine.ui.screens.mediaKindIcon
 import com.pedro.routine.ui.theme.ConnectedPrioritySelector
 import com.pedro.routine.ui.theme.ExpressiveActionButton
 import com.pedro.routine.ui.theme.LocalRoutineColors
@@ -59,6 +65,7 @@ fun QuickAddSheet(
     currentFocusBlock: TimeBlock?,
     onDismiss: () -> Unit,
     onCreateTask: (projectId: String, title: String, minutes: Int) -> Unit,
+    onCreateMediaItem: (kind: MediaKind, title: String, reason: String, url: String?, tags: List<String>) -> Unit = { _, _, _, _, _ -> },
     onSendAgentPrompt: (String) -> Unit,
     onCreateProject: (String, Priority) -> Unit,
     onCreateHabit: (String, Int, Int) -> Unit,
@@ -80,6 +87,13 @@ fun QuickAddSheet(
     }
     var taskTitle by remember { mutableStateOf("") }
     var taskMinutes by remember { mutableStateOf("60") }
+
+    // Media quick-add state
+    var mediaKind by remember { mutableStateOf(MediaKind.READ) }
+    var mediaTitle by remember { mutableStateOf("") }
+    var mediaReason by remember { mutableStateOf("") }
+    var mediaUrl by remember { mutableStateOf("") }
+    var mediaTags by remember { mutableStateOf("") }
 
     // Agent prompt state
     var agentPrompt by remember { mutableStateOf("") }
@@ -115,7 +129,7 @@ fun QuickAddSheet(
             )
 
             SegmentedPillTabs(
-                labels = listOf("Tarefa", "Agente", "Mais"),
+                labels = listOf("Tarefa", "Lista", "Agente", "Mais"),
                 selectedIndex = selectedTab,
                 onSelect = { selectedTab = it },
                 modifier = Modifier.fillMaxWidth(),
@@ -142,7 +156,7 @@ fun QuickAddSheet(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant,
                             )
-                            TextButton(onClick = { selectedTab = 2 }) {
+                            TextButton(onClick = { selectedTab = 3 }) {
                                 Text("Ir para Novo projeto")
                             }
                         }
@@ -248,6 +262,100 @@ fun QuickAddSheet(
                 }
 
                 1 -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        MediaKind.entries.forEach { entry ->
+                            val selected = entry == mediaKind
+                            val accent = mediaKindAccent(entry)
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .background(if (selected) accent else cs.surfaceContainer)
+                                    .clickable { mediaKind = entry }
+                                    .padding(vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = mediaKindIcon(entry),
+                                    contentDescription = null,
+                                    tint = if (selected) Color.White else cs.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = entry.labelPt,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = if (selected) Color.White else cs.onSurface,
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = mediaTitle,
+                        onValueChange = { mediaTitle = it },
+                        label = { Text("Título") },
+                        placeholder = { Text("Ex.: Meditações — Marco Aurélio") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    OutlinedTextField(
+                        value = mediaReason,
+                        onValueChange = { mediaReason = it },
+                        label = { Text("Por que você salvou?") },
+                        placeholder = { Text("Ex.: para lidar com ansiedade e foco no que controlo") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    OutlinedTextField(
+                        value = mediaUrl,
+                        onValueChange = { mediaUrl = it },
+                        label = { Text("Link (opcional)") },
+                        placeholder = { Text("https://...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    OutlinedTextField(
+                        value = mediaTags,
+                        onValueChange = { mediaTags = it },
+                        label = { Text("Tags (opcional, separadas por vírgula)") },
+                        placeholder = { Text("Ex.: foco, filosofia") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    ExpressiveActionButton(
+                        onClick = {
+                            onCreateMediaItem(
+                                mediaKind,
+                                mediaTitle.trim(),
+                                mediaReason.trim(),
+                                mediaUrl.trim().takeIf { it.isNotEmpty() },
+                                parseTagsInput(mediaTags),
+                            )
+                            onDismiss()
+                        },
+                        enabled = mediaTitle.isNotBlank() && mediaReason.isNotBlank(),
+                        containerColor = mediaKindAccent(mediaKind),
+                        contentColor = Color.White,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(RoutineIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("Salvar na lista", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+
+                2 -> {
                     OutlinedTextField(
                         value = agentPrompt,
                         onValueChange = { agentPrompt = it },
