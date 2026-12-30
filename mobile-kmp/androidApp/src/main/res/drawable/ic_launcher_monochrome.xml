@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Upper-left interlocking ribbon silhouette with crisp 1.4dp seam from lower-right half -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M34,44 L51,27 Q54,24 57,27 L61.2,31.2 L40,52.4 L34,46.4 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M35.5,42.5 C26.5,50.5 26.2,63.2 34.8,69.6 C40.5,73.8 47.2,71.8 52.8,68.4 L40,55.6 C35.8,52.4 34.2,46.2 35.5,42.5 Z" />
+
+    <!-- Lower-right interlocking ribbon silhouette (180° mirror) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M74,64 L57,81 Q54,84 51,81 L46.8,76.8 L68,55.6 L74,61.6 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M72.5,65.5 C81.5,57.5 81.8,44.8 73.2,38.4 C67.5,34.2 60.8,36.2 55.2,39.6 L68,52.4 C72.2,55.6 73.8,61.8 72.5,65.5 Z" />
+</vector>

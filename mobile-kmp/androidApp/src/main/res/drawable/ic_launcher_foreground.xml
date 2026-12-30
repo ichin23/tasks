@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Upper-left ribbon: back diagonal bar (off-white -> cool ice) -->
+    <path android:pathData="M34,44 L51,27 Q54,24 57,27 L62,32 L40,54 L34,48 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="40"
+                android:endY="54"
+                android:startX="56"
+                android:startY="26"
+                android:type="linear">
+                <item
+                    android:color="#FFF7FAFF"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFE4EEFF"
+                    android:offset="0.65" />
+                <item
+                    android:color="#FFC9DCF6"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Upper-left ribbon: subtle inner fold shadow where front strap wraps over -->
+    <path android:pathData="M35.5,42.5 C34.2,46.2 35.8,51.2 40,54 L43.5,50.5 C39.5,47.5 38.2,43.8 39.2,39.2 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="42"
+                android:endY="52"
+                android:startX="35"
+                android:startY="42"
+                android:type="linear">
+                <item
+                    android:color="#FF9EB6DA"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFD5E4FA"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Upper-left ribbon: front curved lower-left fold meeting bottom diamond vertex (54,68) -->
+    <path android:pathData="M35.5,42.5 C26.5,50.5 26.2,63.2 34.8,69.6 C40.5,73.8 47.6,71.8 54,68 L40,54 C35.8,50.8 34.2,46.2 35.5,42.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="68"
+                android:startX="28"
+                android:startY="48"
+                android:type="linear">
+                <item
+                    android:color="#FFFFFFFF"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFE8F1FF"
+                    android:offset="0.55" />
+                <item
+                    android:color="#FFD2E4FC"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Lower-right ribbon: back diagonal bar (electric blue -> fresh mint-teal, 180° mirror) -->
+    <path android:pathData="M74,64 L57,81 Q54,84 51,81 L46,76 L68,54 L74,60 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="52"
+                android:endY="82"
+                android:startX="70"
+                android:startY="54"
+                android:type="linear">
+                <item
+                    android:color="#FF548EFF"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FF4BB4E6"
+                    android:offset="0.5" />
+                <item
+                    android:color="#FF4FD8B8"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Lower-right ribbon: subtle inner fold shadow (180° mirror) -->
+    <path android:pathData="M72.5,65.5 C73.8,61.8 72.2,56.8 68,54 L64.5,57.5 C68.5,60.5 69.8,64.2 68.8,68.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="66"
+                android:endY="56"
+                android:startX="73"
+                android:startY="66"
+                android:type="linear">
+                <item
+                    android:color="#FF295CC8"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FF4B89F5"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Lower-right ribbon: front curved upper-right fold meeting top diamond vertex (54,40) -->
+    <path android:pathData="M72.5,65.5 C81.5,57.5 81.8,44.8 73.2,38.4 C67.5,34.2 60.4,36.2 54,40 L68,54 C72.2,57.2 73.8,61.8 72.5,65.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="76"
+                android:endY="64"
+                android:startX="56"
+                android:startY="38"
+                android:type="linear">
+                <item
+                    android:color="#FF6EA0FF"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FF55B6EC"
+                    android:offset="0.58" />
+                <item
+                    android:color="#FF4FD8B8"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <integer name="linity_widget_target_cell_width">4</integer>
+    <integer name="linity_widget_target_cell_height">3</integer>
+    <dimen name="linity_widget_min_width">250dp</dimen>
+    <dimen name="linity_widget_min_height">170dp</dimen>
+    <dimen name="linity_widget_min_resize_width">180dp</dimen>
+    <dimen name="linity_widget_min_resize_height">110dp</dimen>
+    <dimen name="linity_widget_max_resize_width">624dp</dimen>
+    <dimen name="linity_widget_max_resize_height">560dp</dimen>
+</resources>
