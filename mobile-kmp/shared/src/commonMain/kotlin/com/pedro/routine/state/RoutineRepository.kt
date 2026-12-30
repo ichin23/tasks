@@ -3,8 +3,13 @@ package com.pedro.routine.state
 import com.pedro.routine.model.BlockKind
 import com.pedro.routine.model.BlockStatus
 import com.pedro.routine.model.ChatMessageDto
+import com.pedro.routine.model.CreateMediaItemRequest
 import com.pedro.routine.model.CreateProjectRequest
 import com.pedro.routine.model.CreateTaskRequest
+import com.pedro.routine.model.MediaCounts
+import com.pedro.routine.model.MediaItem
+import com.pedro.routine.model.MediaKind
+import com.pedro.routine.model.MediaStatus
 import com.pedro.routine.model.ParsedTimetable
 import com.pedro.routine.model.PendingProposal
 import com.pedro.routine.model.Priority
@@ -13,6 +18,7 @@ import com.pedro.routine.model.ScheduleOverview
 import com.pedro.routine.model.SseEvent
 import com.pedro.routine.model.TimeBlock
 import com.pedro.routine.model.TimeWindow
+import com.pedro.routine.model.UpdateMediaItemRequest
 import com.pedro.routine.model.UpsertHabitRequest
 import com.pedro.routine.model.UpsertSetLogRequest
 import com.pedro.routine.model.ExerciseHistoryResponse
@@ -70,6 +76,8 @@ data class RoutineUiState(
     val selectedExerciseHistory: ExerciseHistoryResponse? = null,
     val editingCompletedSession: WorkoutSessionDetail? = null,
     val workoutFinishSummary: WorkoutFinishSummary? = null,
+    val mediaItems: List<MediaItem> = emptyList(),
+    val mediaCounts: MediaCounts = MediaCounts(),
 )
 
 class InFlightGuard {
@@ -97,6 +105,7 @@ class RoutineStore(
     private val inFlightTasks = InFlightGuard()
     private val inFlightWorkoutStart = InFlightGuard()
     private val inFlightWorkoutSets = InFlightGuard()
+    private val inFlightMedia = InFlightGuard()
 
     init {
         val cfg = _state.value.config
@@ -176,6 +185,7 @@ class RoutineStore(
                 val ov = client.overview()
                 val history = runCatching { client.chatHistory(80) }.getOrElse { _state.value.chatMessages }
                 val workouts = runCatching { client.workoutDashboard() }.getOrElse { _state.value.workoutDashboard }
+                val mediaResp = runCatching { client.listMediaItems(status = "all") }.getOrNull()
                 val pdfProposal = ov.pendingProposals.firstOrNull { it.payload is ProposalPayload.PdfImport }
                 _state.update { current ->
                     val refreshedActive = when {
@@ -191,6 +201,8 @@ class RoutineStore(
                         chatMessages = history,
                         workoutDashboard = workouts,
                         activeWorkoutSession = refreshedActive,
+                        mediaItems = mediaResp?.items ?: current.mediaItems,
+                        mediaCounts = mediaResp?.counts ?: current.mediaCounts,
                         editingPdfProposalId = current.editingPdfProposalId ?: pdfProposal?.id,
                         editingTimetable = current.editingTimetable
                             ?: (pdfProposal?.payload as? ProposalPayload.PdfImport)?.timetable,
@@ -1110,6 +1122,168 @@ class RoutineStore(
                 _state.update {
                     it.copy(banner = BannerFeedback("Erro ao excluir treino: ${t.message}", isError = true))
                 }
+            }
+        }
+    }
+
+    private fun requireMediaClient(): RoutineApiClient? {
+        val client = apiClient
+        if (client == null) {
+            _state.update {
+                it.copy(
+                    banner = BannerFeedback(
+                        message = "Configure o servidor em Ajustes para gerenciar sua lista.",
+                        isError = true,
+                    ),
+                )
+            }
+        }
+        return client
+    }
+
+    fun createMediaItem(
+        kind: MediaKind,
+        title: String,
+        reason: String,
+        url: String?,
+        tags: List<String>,
+    ) {
+        val client = requireMediaClient() ?: return
+        val cleanTitle = title.trim()
+        val cleanReason = reason.trim()
+        if (cleanTitle.isEmpty() || cleanReason.isEmpty()) return
+        val guardKey = "create"
+        if (!inFlightMedia.tryAcquire(guardKey)) return
+
+        scope.launch {
+            try {
+                client.createMediaItem(
+                    CreateMediaItemRequest(
+                        kind = kind,
+                        title = cleanTitle,
+                        reason = cleanReason,
+                        url = url?.trim()?.takeIf { it.isNotEmpty() },
+                        tags = tags,
+                    ),
+                )
+                val refreshed = runCatching { client.listMediaItems(status = "all") }.getOrNull()
+                _state.update { cur ->
+                    cur.copy(
+                        mediaItems = refreshed?.items ?: cur.mediaItems,
+                        mediaCounts = refreshed?.counts ?: cur.mediaCounts,
+                        banner = BannerFeedback("Salvo em Listas (${kind.labelPt})."),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Erro ao salvar item: ${t.message}", isError = true))
+                }
+            } finally {
+                inFlightMedia.release(guardKey)
+            }
+        }
+    }
+
+    fun updateMediaItem(
+        id: String,
+        kind: MediaKind,
+        title: String,
+        reason: String,
+        url: String?,
+        tags: List<String>,
+        status: MediaStatus,
+    ) {
+        val client = requireMediaClient() ?: return
+        val cleanTitle = title.trim()
+        val cleanReason = reason.trim()
+        if (cleanTitle.isEmpty() || cleanReason.isEmpty()) return
+        if (!inFlightMedia.tryAcquire(id)) return
+
+        scope.launch {
+            try {
+                client.updateMediaItem(
+                    id = id,
+                    req = UpdateMediaItemRequest(
+                        kind = kind,
+                        title = cleanTitle,
+                        reason = cleanReason,
+                        url = url?.trim() ?: "",
+                        tags = tags,
+                        status = status,
+                    ),
+                )
+                val refreshed = runCatching { client.listMediaItems(status = "all") }.getOrNull()
+                _state.update { cur ->
+                    cur.copy(
+                        mediaItems = refreshed?.items ?: cur.mediaItems,
+                        mediaCounts = refreshed?.counts ?: cur.mediaCounts,
+                        banner = BannerFeedback("Item atualizado."),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Erro ao atualizar item: ${t.message}", isError = true))
+                }
+            } finally {
+                inFlightMedia.release(id)
+            }
+        }
+    }
+
+    fun setMediaItemStatus(id: String, status: MediaStatus) {
+        val client = requireMediaClient() ?: return
+        if (!inFlightMedia.tryAcquire(id)) return
+
+        scope.launch {
+            try {
+                client.updateMediaItem(
+                    id = id,
+                    req = UpdateMediaItemRequest(status = status),
+                )
+                val refreshed = runCatching { client.listMediaItems(status = "all") }.getOrNull()
+                val feedback = when (status) {
+                    MediaStatus.IN_PROGRESS -> "Marcado como em andamento."
+                    MediaStatus.DONE -> "Marcado como concluído."
+                    MediaStatus.QUEUED -> "Movido de volta para a fila."
+                }
+                _state.update { cur ->
+                    cur.copy(
+                        mediaItems = refreshed?.items ?: cur.mediaItems,
+                        mediaCounts = refreshed?.counts ?: cur.mediaCounts,
+                        banner = BannerFeedback(feedback),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Erro ao atualizar status: ${t.message}", isError = true))
+                }
+            } finally {
+                inFlightMedia.release(id)
+            }
+        }
+    }
+
+    fun deleteMediaItem(id: String) {
+        val client = requireMediaClient() ?: return
+        if (!inFlightMedia.tryAcquire(id)) return
+
+        scope.launch {
+            try {
+                client.deleteMediaItem(id)
+                val refreshed = runCatching { client.listMediaItems(status = "all") }.getOrNull()
+                _state.update { cur ->
+                    cur.copy(
+                        mediaItems = refreshed?.items ?: cur.mediaItems.filterNot { it.id == id },
+                        mediaCounts = refreshed?.counts ?: cur.mediaCounts,
+                        banner = BannerFeedback("Item excluído da lista."),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(banner = BannerFeedback("Erro ao excluir item: ${t.message}", isError = true))
+                }
+            } finally {
+                inFlightMedia.release(id)
             }
         }
     }

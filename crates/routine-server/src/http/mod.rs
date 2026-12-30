@@ -1,3 +1,4 @@
+mod media;
 mod workouts;
 
 use std::convert::Infallible;
@@ -66,6 +67,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/proposals/{id}/approve", post(post_approve_proposal))
         .route("/proposals/{id}/reject", post(post_reject_proposal))
         .route("/events", get(get_sse_events))
+        .nest("/media", media::media_routes())
         .nest("/workouts", workouts::workout_routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), bearer_auth));
 

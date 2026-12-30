@@ -4,10 +4,15 @@ import com.pedro.routine.model.BlockStatus
 import com.pedro.routine.model.ChatMessageDto
 import com.pedro.routine.model.ChatRequest
 import com.pedro.routine.model.ChatResponse
+import com.pedro.routine.model.CreateMediaItemRequest
 import com.pedro.routine.model.CreateProjectRequest
 import com.pedro.routine.model.CreateTaskRequest
+import com.pedro.routine.model.DeleteMediaItemResponse
 import com.pedro.routine.model.ExerciseHistoryResponse
 import com.pedro.routine.model.HealthResponse
+import com.pedro.routine.model.MediaItem
+import com.pedro.routine.model.MediaKind
+import com.pedro.routine.model.MediaListResponse
 import com.pedro.routine.model.ParsedTimetable
 import com.pedro.routine.model.PendingProposal
 import com.pedro.routine.model.Priority
@@ -20,6 +25,7 @@ import com.pedro.routine.model.ScheduleOverview
 import com.pedro.routine.model.SseEvent
 import com.pedro.routine.model.Task
 import com.pedro.routine.model.UndoResponse
+import com.pedro.routine.model.UpdateMediaItemRequest
 import com.pedro.routine.model.UpsertHabitRequest
 import com.pedro.routine.model.UpsertSetLogRequest
 import com.pedro.routine.model.UpsertSetLogResponse
@@ -453,6 +459,49 @@ class RoutineApiClient(
             header(HttpHeaders.Authorization, authHeaderValue)
         }
         ensureSuccess(resp)
+    }
+
+    // ---------------- Media Lists ----------------
+
+    suspend fun listMediaItems(
+        kind: MediaKind? = null,
+        status: String = "all",
+        query: String? = null,
+    ): MediaListResponse {
+        val resp = client.get("$normalizedBaseUrl/api/v1/media") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            url {
+                parameters.append("status", status)
+                if (kind != null) parameters.append("kind", kind.wire)
+                if (!query.isNullOrBlank()) parameters.append("q", query.trim())
+            }
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun createMediaItem(req: CreateMediaItemRequest): MediaItem {
+        val resp = client.post("$normalizedBaseUrl/api/v1/media") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun updateMediaItem(id: String, req: UpdateMediaItemRequest): MediaItem {
+        val resp = client.patch("$normalizedBaseUrl/api/v1/media/$id") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun deleteMediaItem(id: String): Boolean {
+        val resp = client.delete("$normalizedBaseUrl/api/v1/media/$id") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        return decodeOrThrow<DeleteMediaItemResponse>(resp).deleted
     }
 
     /** Resilient SSE stream emitting live events from `/api/v1/events` with automatic reconnect. */

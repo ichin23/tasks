@@ -3,6 +3,9 @@ use std::sync::Arc;
 use anyhow::Result;
 use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, NaiveTime, TimeZone, Utc};
 use routine_core::api::ChatResponse;
+use routine_core::media::{
+    CreateMediaItemRequest, MediaKind, MediaStatus, MediaStatusFilter, UpdateMediaItemRequest,
+};
 use routine_core::{
     BlockKind, BlockStatus, CourseSession, FixedRoutine, FixedRoutineKind, ParsedTimetable,
     Priority, Project, ProjectStatus, RecurringHabit, Task, TaskStatus, TimeBlock, TimeWindow,
@@ -278,8 +281,57 @@ impl PersonalAgent {
             return Ok(Some((reply, Some(cs.id))));
         }
 
+        if matches!(
+            lower.as_str(),
+            "listas" | "/listas" | "lista" | "/lista" | "fila" | "/fila"
+        ) {
+            let list = self
+                .service
+                .list_media_items(None, MediaStatusFilter::Active, None, None)
+                .await?;
+            let reply = if list.items.is_empty() {
+                "🔖 Nenhum item ativo na sua lista de Ler/Ouvir/Assistir ainda. Mande algo como \"salva o livro X porque Y\" para adicionar.".to_string()
+            } else {
+                const MAX_SHOWN: usize = 20;
+                let shown = list.items.len().min(MAX_SHOWN);
+                let lines: Vec<String> = list
+                    .items
+                    .iter()
+                    .take(MAX_SHOWN)
+                    .map(|item| {
+                        let status_tag = if item.status == MediaStatus::InProgress {
+                            format!("{} · Em andamento", item.kind.label_pt())
+                        } else {
+                            item.kind.label_pt().to_string()
+                        };
+                        let snippet: String = if item.reason.chars().count() > 90 {
+                            let s: String = item.reason.chars().take(89).collect();
+                            format!("{s}…")
+                        } else {
+                            item.reason.clone()
+                        };
+                        format!("• [{status_tag}] {} — {snippet}", item.title)
+                    })
+                    .collect();
+                let mut text = format!(
+                    "🔖 Listas ({} ativos — Ler: {}, Ouvir: {}, Assistir: {}):\n{}",
+                    list.counts.total_active,
+                    list.counts.active_read,
+                    list.counts.active_listen,
+                    list.counts.active_watch,
+                    lines.join("\n")
+                );
+                if list.items.len() > shown {
+                    let remaining = list.items.len() - shown;
+                    text.push_str(&format!("\n... e mais {remaining} item(ns) no app."));
+                }
+                text
+            };
+            return Ok(Some((reply, None)));
+        }
+
         if matches!(lower.as_str(), "ajuda" | "help" | "/ajuda" | "/help") {
-            let reply = "⚡ Comandos rápidos (custo zero, sem IA):\n• hoje — agenda do dia\n• semana — próximos 7 dias\n• faltas — saldo de faltas por matéria\n• projetos — projetos e hábitos flexíveis\n• replanejar — recalcula sua agenda agora\n• desfazer — reverte o último replanejamento\n• sim / não — aprova ou rejeita proposta pendente\n\nPara pedidos livres ou quebrar projetos, mande uma frase normal ou conecte o Claude Duet / OpenAI Dots via MCP.";
+            let reply = "⚡ Comandos rápidos (custo zero, sem IA):\n• hoje — agenda do dia\n• semana — próximos 7 dias\n• faltas — saldo de faltas por matéria\n• projetos — projetos e hábitos flexíveis\n• listas — fila de itens para ler, ouvir e assistir\n• replanejar — recalcula sua agenda agora\n• desfazer — reverte o último replanejamento\n• sim / não — aprova ou rejeita proposta pendente\n\nPara pedidos livres, recomendações da sua lista ou quebrar projetos, mande uma frase normal ou conecte o Claude / ChatGPT / Gemini via MCP.";
             return Ok(Some((reply.to_string(), None)));
         }
 
@@ -288,6 +340,7 @@ impl PersonalAgent {
 
     async fn build_system_prompt(&self) -> Result<String> {
         let overview = self.service.overview().await?;
+        let media_counts = self.service.media_counts().await.unwrap_or_default();
         let offset = FixedOffset::east_opt(self.service.config.local_tz_offset_minutes * 60)
             .unwrap_or_else(|| FixedOffset::east_opt(-180 * 60).unwrap());
         let local_now = Utc::now().with_timezone(&offset);
@@ -464,8 +517,11 @@ REGRAS DE AUTONOMIA E COMPORTAMENTO:
 7. Reajustes normais de tarefas flexíveis são aplicados automaticamente via `reschedule_horizon` (sempre respeitando blocos fixos/travados). Informe brevemente o que mudou e lembre que ele pode responder "desfazer" para reverter.
 8. NUNCA marque falta em aula sozinho. Se `reschedule_horizon` retornar uma proposta pendente de dispensa de aula (`class_skip`), apresente claramente as informações de saldo de faltas e peça confirmação ("sim" / "não").
 9. Para perguntas sobre ficha de academia, próximo treino da fila ou evolução de carga em um exercício, use `get_workout_status` e `get_exercise_history`.
+10. Para salvar, consultar, atualizar ou recomendar livros, artigos, podcasts, vídeos, filmes ou músicas que o Pedro quer ler, ouvir ou assistir, use `add_media_item`, `list_media_items`, `update_media_item` e `delete_media_item`. SEMPRE registre um `reason` claro explicando por que o item foi adicionado. Quando ele pedir uma recomendação sobre um tema/questão (ex.: "quero um livro sobre X"), chame `list_media_items` filtrando apenas por `kind` (se especificado) e SEM `query` estreito, para enxergar todos os itens ativos e recomendar semanticamente comparando os motivos (`reason`).
 
 ESTADO ATUAL:
+Listas (Ler/Ouvir/Assistir): {} ativos ({} em andamento — Ler: {}, Ouvir: {}, Assistir: {})
+
 Rotinas fixas (trabalho, sono, refeições, compromissos fixos):
 {}
 
@@ -488,6 +544,11 @@ Propostas pendentes de aprovação:
 {}"#,
             local_now.format("%Y-%m-%d %H:%M (%A)"),
             self.service.config.local_tz_offset_minutes,
+            media_counts.total_active,
+            media_counts.in_progress,
+            media_counts.active_read,
+            media_counts.active_listen,
+            media_counts.active_watch,
             join_or_none(&routines_summary),
             join_or_none(&projects_summary),
             join_or_none(&habits_summary),
@@ -1090,6 +1151,132 @@ Propostas pendentes de aprovação:
                     None,
                 ))
             }
+            "add_media_item" => {
+                let kind_raw = args["kind"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("campo obrigatório ausente: kind"))?;
+                let kind = MediaKind::from_str_opt(kind_raw).ok_or_else(|| {
+                    anyhow::anyhow!("kind inválido: '{kind_raw}'. Use read, listen ou watch.")
+                })?;
+                let title = args["title"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("campo obrigatório ausente: title"))?
+                    .to_string();
+                let reason = args["reason"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("campo obrigatório ausente: reason"))?
+                    .to_string();
+                let url = args["url"].as_str().map(String::from);
+                let tags = args["tags"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let status = match args["status"].as_str() {
+                    Some(raw) => Some(MediaStatus::from_str_opt(raw).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "status inválido: '{raw}'. Use queued, in_progress ou done."
+                        )
+                    })?),
+                    None => None,
+                };
+
+                let item = self
+                    .service
+                    .create_media_item(CreateMediaItemRequest {
+                        kind,
+                        title,
+                        reason,
+                        url,
+                        tags,
+                        status,
+                    })
+                    .await?;
+                Ok((json!({ "item": item }), None))
+            }
+            "list_media_items" => {
+                let kind = match args["kind"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(raw) => Some(MediaKind::from_str_opt(raw).ok_or_else(|| {
+                        anyhow::anyhow!("kind inválido: '{raw}'. Use read, listen ou watch.")
+                    })?),
+                    None => None,
+                };
+                let status_filter = match args["status"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw) => MediaStatusFilter::from_str_opt(raw).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "status inválido: '{raw}'. Use active, queued, in_progress, done ou all."
+                        )
+                    })?,
+                    None => MediaStatusFilter::Active,
+                };
+                let query = args["query"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let limit = args["limit"]
+                    .as_u64()
+                    .map(|l| (l as usize).clamp(1, 200))
+                    .unwrap_or(100);
+
+                let resp = self
+                    .service
+                    .list_media_items(kind, status_filter, query, Some(limit))
+                    .await?;
+                Ok((serde_json::to_value(resp)?, None))
+            }
+            "update_media_item" => {
+                let item_id = parse_uuid_arg(args, "item_id")?;
+                let kind = match args.get("kind").and_then(|v| v.as_str()) {
+                    Some(raw) => Some(MediaKind::from_str_opt(raw).ok_or_else(|| {
+                        anyhow::anyhow!("kind inválido: '{raw}'. Use read, listen ou watch.")
+                    })?),
+                    None => None,
+                };
+                let title = args.get("title").and_then(|v| v.as_str()).map(String::from);
+                let reason = args.get("reason").and_then(|v| v.as_str()).map(String::from);
+                let url = args.get("url").and_then(|v| v.as_str()).map(String::from);
+                let tags = args.get("tags").and_then(|v| v.as_array()).map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                });
+                let status = match args.get("status").and_then(|v| v.as_str()) {
+                    Some(raw) => Some(MediaStatus::from_str_opt(raw).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "status inválido: '{raw}'. Use queued, in_progress ou done."
+                        )
+                    })?),
+                    None => None,
+                };
+
+                let item = self
+                    .service
+                    .update_media_item(
+                        item_id,
+                        UpdateMediaItemRequest {
+                            kind,
+                            title,
+                            reason,
+                            url,
+                            tags,
+                            status,
+                        },
+                    )
+                    .await?;
+                Ok((json!({ "item": item }), None))
+            }
+            "delete_media_item" => {
+                let item_id = parse_uuid_arg(args, "item_id")?;
+                let deleted = self.service.delete_media_item(item_id).await?;
+                Ok((json!({ "deleted": deleted }), None))
+            }
             other => anyhow::bail!("ferramenta desconhecida: {other}"),
         }
     }
@@ -1527,6 +1714,63 @@ pub fn build_tool_specs() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["exercise_query"]
+            }),
+        },
+        ToolSpec {
+            name: "add_media_item".into(),
+            description: "Salva um item na fila pessoal de coisas para ler (read), ouvir (listen) ou assistir (watch), registrando obrigatoriamente o motivo (`reason`) pelo qual foi adicionado. Sugira tags curtas se o usuário não informar.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["read", "listen", "watch"], "description": "Categoria: read (Ler), listen (Ouvir), watch (Assistir)" },
+                    "title": { "type": "string", "description": "Título do livro, artigo, podcast, vídeo, filme ou música" },
+                    "reason": { "type": "string", "description": "Motivo pelo qual o usuário quer ler/ouvir/assistir este item (obrigatório)" },
+                    "url": { "type": "string", "description": "Link opcional (http:// ou https://)" },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Tags curtas opcionais de tema" },
+                    "status": { "type": "string", "enum": ["queued", "in_progress", "done"], "description": "Status inicial (padrão: queued)" }
+                },
+                "required": ["kind", "title", "reason"]
+            }),
+        },
+        ToolSpec {
+            name: "list_media_items".into(),
+            description: "Lista a fila pessoal de coisas para ler, ouvir ou assistir com o motivo (`reason`) de cada item. Quando o usuário pedir uma recomendação sobre um tema/questão (ex.: 'quero um livro sobre X'), filtre apenas por `kind` (se especificado) e deixe `query` vazio para receber todos os itens ativos e escolher semanticamente pelos motivos (`reason`). Use `query` apenas para busca exata de um título ou tag específico.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["read", "listen", "watch"], "description": "Opcional: filtra por categoria (read, listen, watch)" },
+                    "status": { "type": "string", "enum": ["active", "queued", "in_progress", "done", "all"], "description": "Opcional: active (padrão: queued + in_progress), queued, in_progress, done ou all" },
+                    "query": { "type": "string", "description": "Opcional: filtro literal de substring (deixe vazio ao buscar recomendações por tema)" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Máximo de itens retornados (padrão: 100)" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "update_media_item".into(),
+            description: "Atualiza um item existente da lista de Ler/Ouvir/Assistir (título, motivo, categoria, tags, link ou status). Passe url=\"\" para remover o link.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "item_id": { "type": "string", "description": "UUID do item" },
+                    "kind": { "type": "string", "enum": ["read", "listen", "watch"] },
+                    "title": { "type": "string" },
+                    "reason": { "type": "string" },
+                    "url": { "type": "string", "description": "Novo link http(s):// ou string vazia \"\" para remover o link" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "status": { "type": "string", "enum": ["queued", "in_progress", "done"] }
+                },
+                "required": ["item_id"]
+            }),
+        },
+        ToolSpec {
+            name: "delete_media_item".into(),
+            description: "Remove permanentemente um item da lista de Ler/Ouvir/Assistir pelo item_id.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "item_id": { "type": "string", "description": "UUID do item" }
+                },
+                "required": ["item_id"]
             }),
         },
     ]

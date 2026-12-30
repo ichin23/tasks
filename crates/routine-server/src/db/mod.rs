@@ -1,3 +1,4 @@
+mod media;
 mod oauth;
 pub use oauth::*;
 mod workouts;

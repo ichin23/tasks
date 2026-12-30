@@ -85,6 +85,7 @@ import kotlinx.datetime.toLocalDateTime
 @Composable
 fun WeekScreen(
     state: RoutineUiState,
+    onOpenDrawer: () -> Unit,
     onShiftWeek: (Int) -> Unit,
     onResetWeek: () -> Unit,
     onSelectDate: (LocalDate) -> Unit,
@@ -146,19 +147,30 @@ fun WeekScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = monthYearHeaderPt(weekDates),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = cs.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    TactileCircleIconButton(
+                        icon = RoutineIcons.Menu,
+                        contentDescription = "Abrir menu",
+                        onClick = onOpenDrawer,
                     )
-                    Text(
-                        text = "${formatShortDayMonth(weekDates.first())} – ${formatShortDayMonth(weekDates.last())} · Dom a Sáb",
-                        style = MaterialTheme.typography.labelMedium.tabularMono(ext.monoFont),
-                        color = cs.onSurfaceVariant,
-                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = monthYearHeaderPt(weekDates),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${formatShortDayMonth(weekDates.first())} – ${formatShortDayMonth(weekDates.last())} · Dom a Sáb",
+                            style = MaterialTheme.typography.labelMedium.tabularMono(ext.monoFont),
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
                 }
 
                 Row(
