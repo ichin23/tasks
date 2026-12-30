@@ -70,6 +70,7 @@ import com.pedro.routine.ui.theme.RoutineRadius
 import com.pedro.routine.ui.theme.SegmentedPillTabs
 import com.pedro.routine.ui.theme.SegmentedProgressBar
 import com.pedro.routine.ui.theme.TactileCheckbox
+import com.pedro.routine.ui.theme.TactileCircleIconButton
 import com.pedro.routine.ui.theme.neumorphicHeroTertiary
 import com.pedro.routine.ui.theme.tactileCard
 import com.pedro.routine.ui.theme.tabularMono
@@ -80,8 +81,8 @@ fun ProjectsAndCoursesScreen(
     state: RoutineUiState,
     initialTab: Int = 0,
     focusedProjectId: String? = null,
-    platformBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
     onFocusedProjectConsumed: () -> Unit = {},
+    onOpenDrawer: () -> Unit,
     onCreateProject: (String, Priority) -> Unit,
     onUpdateProjectPriority: (String, Priority) -> Unit,
     onCreateTask: (String, String, Int) -> Unit,
@@ -93,21 +94,9 @@ fun ProjectsAndCoursesScreen(
     onUpdateTimetable: (ParsedTimetable) -> Unit,
     onConfirmPdfProposal: (PendingProposal, ParsedTimetable) -> Unit,
     onRejectProposal: (String) -> Unit,
-    onPickWorkoutPdf: () -> Unit = {},
-    onActivateWorkoutProgram: (programId: String, startTemplateOrder: Int, linkedHabitId: String?) -> Unit = { _, _, _ -> },
-    onDeleteWorkoutProgram: (programId: String) -> Unit = {},
-    onUpdateWorkoutProgramSettings: (programId: String, currentTemplateOrder: Int?, updateLinkedHabit: Boolean, linkedHabitId: String?) -> Unit = { _, _, _, _ -> },
-    onStartWorkout: (templateId: String) -> Unit = {},
-    onResumeWorkout: (sessionId: String) -> Unit = {},
-    onLoadExerciseHistory: (canonicalKey: String) -> Unit = {},
-    onCloseExerciseHistory: () -> Unit = {},
-    onOpenCompletedSession: (sessionId: String) -> Unit = {},
-    onCloseEditingSession: () -> Unit = {},
-    onUpsertCompletedSet: (sessionId: String, exerciseId: String, setNumber: Int, weightKg: Double?, reps: Int?, note: String, completed: Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
-    onDeleteCompletedSession: (sessionId: String) -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
-    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
 
     Column(
         modifier = Modifier
@@ -121,14 +110,24 @@ fun ProjectsAndCoursesScreen(
                 .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "Planos",
-                style = MaterialTheme.typography.headlineSmall,
-                color = cs.onSurface,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TactileCircleIconButton(
+                    icon = RoutineIcons.Menu,
+                    contentDescription = "Abrir menu",
+                    onClick = onOpenDrawer,
+                )
+                Text(
+                    text = "Planos",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = cs.onSurface,
+                )
+            }
 
             SegmentedPillTabs(
-                labels = listOf("Projetos", "Hábitos", "Aulas", "Treinos"),
+                labels = listOf("Projetos", "Hábitos", "Aulas"),
                 selectedIndex = selectedTab,
                 onSelect = { selectedTab = it },
                 modifier = Modifier.fillMaxWidth(),
@@ -153,29 +152,12 @@ fun ProjectsAndCoursesScreen(
                 onCreateHabit = onCreateHabit,
             )
 
-            2 -> CoursesAndPdfTab(
+            else -> CoursesAndPdfTab(
                 state = state,
                 onPickPdf = onPickPdf,
                 onUpdateTimetable = onUpdateTimetable,
                 onConfirmPdfProposal = onConfirmPdfProposal,
                 onRejectProposal = onRejectProposal,
-            )
-
-            else -> WorkoutsTabContent(
-                state = state,
-                platformBackHandler = platformBackHandler,
-                onPickWorkoutPdf = onPickWorkoutPdf,
-                onActivateProgram = onActivateWorkoutProgram,
-                onDeleteProgram = onDeleteWorkoutProgram,
-                onUpdateProgramSettings = onUpdateWorkoutProgramSettings,
-                onStartWorkout = onStartWorkout,
-                onResumeWorkout = onResumeWorkout,
-                onLoadExerciseHistory = onLoadExerciseHistory,
-                onCloseExerciseHistory = onCloseExerciseHistory,
-                onOpenCompletedSession = onOpenCompletedSession,
-                onCloseEditingSession = onCloseEditingSession,
-                onUpsertCompletedSet = onUpsertCompletedSet,
-                onDeleteCompletedSession = onDeleteCompletedSession,
             )
         }
     }

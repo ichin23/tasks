@@ -60,6 +60,7 @@ fun AgentChatScreen(
     state: RoutineUiState,
     prefillPrompt: String?,
     onPrefillConsumed: () -> Unit,
+    onOpenDrawer: () -> Unit,
     onSendMessage: (String) -> Unit,
     onUndo: () -> Unit,
     onReschedule: () -> Unit,
@@ -100,17 +101,27 @@ fun AgentChatScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Agente",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = cs.onSurface,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TactileCircleIconButton(
+                    icon = RoutineIcons.Menu,
+                    contentDescription = "Abrir menu",
+                    onClick = onOpenDrawer,
                 )
-                Text(
-                    text = "WhatsApp · Desktop · Celular",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Agente",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = cs.onSurface,
+                    )
+                    Text(
+                        text = "WhatsApp · Desktop · Celular",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
             }
             TactileCircleIconButton(
                 icon = RoutineIcons.Upload,

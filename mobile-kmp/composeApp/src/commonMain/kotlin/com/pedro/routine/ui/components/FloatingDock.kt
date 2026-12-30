@@ -32,20 +32,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.pedro.routine.ui.MobileDestination
+import com.pedro.routine.ui.DockDestination
 import com.pedro.routine.ui.theme.ExpressiveSprings
 import com.pedro.routine.ui.theme.LocalRoutineColors
 import com.pedro.routine.ui.theme.RoutineIcons
 import com.pedro.routine.ui.theme.floatingDockSurface
 
 /**
- * Floating 4-tab pill navigation dock paired with a detached high-contrast `+` quick-add button.
+ * Floating 3-tab pill navigation dock (`Hoje`, `Semana`, `Agente`) paired with a detached
+ * high-contrast `+` quick-add button. When the active screen is a drawer area (`Planos`,
+ * `Academia`, `Listas`), `selected` is `null` so all 3 pills stay neutral.
  */
 @Composable
 fun FloatingDockBar(
-    selected: MobileDestination,
+    selected: DockDestination?,
     pendingProposalCount: Int,
-    onSelect: (MobileDestination) -> Unit,
+    onSelect: (DockDestination) -> Unit,
     onQuickAdd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -57,7 +59,7 @@ fun FloatingDockBar(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Floating 4-tab navigation capsule
+        // Floating 3-tab navigation capsule
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -67,7 +69,7 @@ fun FloatingDockBar(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MobileDestination.entries.forEach { dest ->
+            DockDestination.entries.forEach { dest ->
                 val isSelected = dest == selected
                 val pillBg by animateColorAsState(
                     targetValue = if (isSelected) ext.pillActiveBg else Color.Transparent,
@@ -80,10 +82,9 @@ fun FloatingDockBar(
                     label = "dock_fg_${dest.name}",
                 )
                 val iconVector = when (dest) {
-                    MobileDestination.TODAY -> RoutineIcons.today(filled = isSelected)
-                    MobileDestination.WEEK -> RoutineIcons.week(filled = isSelected)
-                    MobileDestination.PLANS -> RoutineIcons.projects(filled = isSelected)
-                    MobileDestination.AGENT -> RoutineIcons.agent(filled = isSelected)
+                    DockDestination.TODAY -> RoutineIcons.today(filled = isSelected)
+                    DockDestination.WEEK -> RoutineIcons.week(filled = isSelected)
+                    DockDestination.AGENT -> RoutineIcons.agent(filled = isSelected)
                 }
 
                 Box(
@@ -110,7 +111,7 @@ fun FloatingDockBar(
                                 tint = iconTint,
                                 modifier = Modifier.size(20.dp),
                             )
-                            if (dest == MobileDestination.TODAY && pendingProposalCount > 0) {
+                            if (dest == DockDestination.TODAY && pendingProposalCount > 0) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)

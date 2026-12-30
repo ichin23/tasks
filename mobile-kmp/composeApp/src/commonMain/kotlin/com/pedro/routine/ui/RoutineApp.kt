@@ -6,18 +6,25 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,42 +40,69 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pedro.routine.model.BlockKind
 import com.pedro.routine.model.BlockStatus
+import com.pedro.routine.model.ProjectStatus
 import com.pedro.routine.model.TimeBlock
 import com.pedro.routine.model.localDate
 import com.pedro.routine.model.parseInstantOrNull
 import com.pedro.routine.model.todayLocal
 import com.pedro.routine.state.BannerFeedback
+import com.pedro.routine.state.ConnectionStatus
 import com.pedro.routine.state.RoutineStore
+import com.pedro.routine.state.RoutineUiState
 import com.pedro.routine.ui.components.FloatingDockBar
+import com.pedro.routine.ui.components.PerspectiveDrawerScaffold
 import com.pedro.routine.ui.components.QuickAddSheet
 import com.pedro.routine.ui.screens.AgentChatScreen
 import com.pedro.routine.ui.screens.FocusSessionScreen
+import com.pedro.routine.ui.screens.MediaListsScreen
 import com.pedro.routine.ui.screens.ProjectsAndCoursesScreen
 import com.pedro.routine.ui.screens.SettingsScreen
 import com.pedro.routine.ui.screens.TodayScreen
 import com.pedro.routine.ui.screens.WeekScreen
 import com.pedro.routine.ui.screens.WorkoutSessionScreen
+import com.pedro.routine.ui.screens.WorkoutsScreen
+import com.pedro.routine.ui.theme.LocalRoutineColors
 import com.pedro.routine.ui.theme.RoutineIcons
 import com.pedro.routine.ui.theme.RoutineRadius
 import com.pedro.routine.ui.theme.RoutineTheme
 import com.pedro.routine.ui.theme.atmosphericBackground
 import com.pedro.routine.ui.theme.rememberMinuteTickInstant
 import com.pedro.routine.ui.theme.tactileCard
+import com.pedro.routine.ui.theme.tabularMono
 
 enum class PdfPickTarget {
     TIMETABLE,
     WORKOUT,
 }
 
-enum class MobileDestination(val label: String) {
+enum class AppDestination(val label: String) {
     TODAY("Hoje"),
     WEEK("Semana"),
-    PLANS("Planos"),
     AGENT("Agente"),
+    PLANS("Planos"),
+    WORKOUTS("Academia"),
+    LISTS("Listas"),
+}
+
+enum class DockDestination(val label: String, val destination: AppDestination) {
+    TODAY("Hoje", AppDestination.TODAY),
+    WEEK("Semana", AppDestination.WEEK),
+    AGENT("Agente", AppDestination.AGENT),
+}
+
+private fun AppDestination.toDockOrNull(): DockDestination? = when (this) {
+    AppDestination.TODAY -> DockDestination.TODAY
+    AppDestination.WEEK -> DockDestination.WEEK
+    AppDestination.AGENT -> DockDestination.AGENT
+    AppDestination.PLANS, AppDestination.WORKOUTS, AppDestination.LISTS -> null
 }
 
 @Composable
@@ -78,7 +112,8 @@ fun RoutineApp(
     platformBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
 ) {
     val state by store.state.collectAsState()
-    var destination by remember { mutableStateOf(MobileDestination.TODAY) }
+    var destination by remember { mutableStateOf(AppDestination.TODAY) }
+    var drawerOpen by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showQuickAdd by remember { mutableStateOf(false) }
     var activeFocusSnapshot by remember { mutableStateOf<TimeBlock?>(null) }
@@ -107,6 +142,7 @@ fun RoutineApp(
     }
 
     val workoutOverlayVisible = state.activeWorkoutSession != null || state.workoutFinishSummary != null
+    val fullScreenOverlayVisible = showSettings || activeFocusSnapshot != null || workoutOverlayVisible
 
     fun handleStartFocusBlock(block: TimeBlock) {
         val dash = state.workoutDashboard
@@ -128,7 +164,10 @@ fun RoutineApp(
         activeFocusSnapshot = block
     }
 
-    // Intercept system back button when Settings is open (FocusSessionScreen & WorkoutSessionScreen handle their own back)
+    // Back button closes drawer first, then Settings (Focus & Workout overlays handle their own back)
+    platformBackHandler(drawerOpen && !fullScreenOverlayVisible) {
+        drawerOpen = false
+    }
     platformBackHandler(showSettings && activeFocusSnapshot == null && !workoutOverlayVisible) {
         showSettings = false
     }
@@ -136,19 +175,212 @@ fun RoutineApp(
     RoutineTheme(darkTheme = state.config.darkTheme) {
         val density = LocalDensity.current
         val isImeVisible = WindowInsets.ime.getBottom(density) > 0
-        val dockVisible = !showSettings && activeFocusSnapshot == null && !workoutOverlayVisible && !isImeVisible
+        val dockVisible = !fullScreenOverlayVisible && !isImeVisible
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .atmosphericBackground(),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding(),
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Layer 1 + Layer 2: Scaled Perspective Drawer + Active Screen + Floating Dock
+            PerspectiveDrawerScaffold(
+                isOpen = drawerOpen && !fullScreenOverlayVisible,
+                gesturesEnabled = !fullScreenOverlayVisible,
+                onOpenChange = { drawerOpen = it },
+                drawerContent = {
+                    RoutineDrawerMenu(
+                        state = state,
+                        selected = destination,
+                        pendingProposalCount = pendingCount,
+                        onSelectDestination = { target ->
+                            destination = target
+                            drawerOpen = false
+                        },
+                        onOpenSettings = {
+                            drawerOpen = false
+                            showSettings = true
+                        },
+                    )
+                },
             ) {
-                if (showSettings) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .atmosphericBackground(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding(),
+                    ) {
+                        when (destination) {
+                            AppDestination.TODAY -> TodayScreen(
+                                state = state,
+                                onOpenDrawer = { drawerOpen = true },
+                                onRefresh = { store.refreshAll() },
+                                onUndo = { store.undoLastChange() },
+                                onReschedule = { store.rescheduleNow() },
+                                onCompleteBlockSession = { block, mins, wholeTask ->
+                                    store.completeBlockSession(block, mins, wholeTask)
+                                },
+                                onReportBlockDelay = { block, extra ->
+                                    val taskId = block.refId
+                                    if (taskId != null) {
+                                        store.reportTaskDelay(taskId, extraMinutes = extra)
+                                    }
+                                },
+                                onToggleBlockLock = { block -> store.setBlockLocked(block.id, !block.isLocked) },
+                                onStartFocus = { block -> handleStartFocusBlock(block) },
+                                onApproveProposal = { prop -> store.approveProposal(prop) },
+                                onRejectProposal = { id -> store.rejectProposal(id) },
+                                onOpenSettings = { showSettings = true },
+                                onOpenCoursesPdf = {
+                                    plansInitialTab = 2
+                                    destination = AppDestination.PLANS
+                                },
+                                onOpenProject = { projId ->
+                                    focusedProjectId = projId
+                                    plansInitialTab = 0
+                                    destination = AppDestination.PLANS
+                                },
+                                onOpenPlansTab = { tabIdx ->
+                                    plansInitialTab = tabIdx.coerceIn(0, 2)
+                                    destination = AppDestination.PLANS
+                                },
+                                onOpenWorkouts = { destination = AppDestination.WORKOUTS },
+                                onOpenLists = { destination = AppDestination.LISTS },
+                                onAskMediaRecommendation = { prompt ->
+                                    chatPrefill = prompt
+                                    destination = AppDestination.AGENT
+                                },
+                                onStartWorkoutTemplate = { tplId -> store.startWorkoutSession(tplId) },
+                                onResumeWorkoutSession = { sid -> store.resumeActiveWorkout(sid) },
+                            )
+
+                            AppDestination.WEEK -> WeekScreen(
+                                state = state,
+                                onOpenDrawer = { drawerOpen = true },
+                                onShiftWeek = { store.shiftWeek(it) },
+                                onResetWeek = { store.resetToCurrentWeek() },
+                                onSelectDate = { store.selectDate(it) },
+                                onToggleHideSleep = { store.toggleHideSleepInWeek() },
+                                onToggleBlockLock = { block -> store.setBlockLocked(block.id, !block.isLocked) },
+                                onCompleteBlockSession = { block, mins, wholeTask ->
+                                    store.completeBlockSession(block, mins, wholeTask)
+                                },
+                                onReportBlockDelay = { block, extra ->
+                                    val taskId = block.refId
+                                    if (taskId != null) {
+                                        store.reportTaskDelay(taskId, extraMinutes = extra)
+                                    }
+                                },
+                                onStartFocus = { block -> handleStartFocusBlock(block) },
+                            )
+
+                            AppDestination.PLANS -> ProjectsAndCoursesScreen(
+                                state = state,
+                                initialTab = plansInitialTab,
+                                focusedProjectId = focusedProjectId,
+                                onFocusedProjectConsumed = { focusedProjectId = null },
+                                onOpenDrawer = { drawerOpen = true },
+                                onCreateProject = { name, prio -> store.createProject(name, prio) },
+                                onUpdateProjectPriority = { id, prio -> store.updateProjectPriority(id, prio) },
+                                onCreateTask = { projectId, title, mins -> store.createTask(projectId, title, mins) },
+                                onMarkTaskDone = { taskId -> store.reportTaskDone(taskId) },
+                                onReportTaskDelay = { taskId -> store.reportTaskDelay(taskId, 60) },
+                                onAskAgentBreakdown = { project ->
+                                    chatPrefill = "Quebre o projeto \"${project.name}\" em subtarefas executáveis com estimativas e encaixe na minha semana."
+                                    destination = AppDestination.AGENT
+                                },
+                                onCreateHabit = { name, mins, target -> store.createHabit(name, mins, target) },
+                                onPickPdf = { hint -> onRequestPdfPick(PdfPickTarget.TIMETABLE, hint) },
+                                onUpdateTimetable = { store.updateEditingTimetable(it) },
+                                onConfirmPdfProposal = { prop, tt -> store.approveProposal(prop, tt) },
+                                onRejectProposal = { id -> store.rejectProposal(id) },
+                            )
+
+                            AppDestination.WORKOUTS -> WorkoutsScreen(
+                                state = state,
+                                platformBackHandler = platformBackHandler,
+                                onOpenDrawer = { drawerOpen = true },
+                                onPickWorkoutPdf = { onRequestPdfPick(PdfPickTarget.WORKOUT, null) },
+                                onActivateProgram = { pid, startOrder, hid ->
+                                    store.activateWorkoutProgram(pid, startOrder, hid)
+                                },
+                                onDeleteProgram = { pid -> store.deleteWorkoutProgram(pid) },
+                                onUpdateProgramSettings = { pid, order, updHabit, hid ->
+                                    store.updateWorkoutProgramSettings(pid, order, updHabit, hid)
+                                },
+                                onStartWorkout = { tplId -> store.startWorkoutSession(tplId) },
+                                onResumeWorkout = { sid -> store.resumeActiveWorkout(sid) },
+                                onLoadExerciseHistory = { key -> store.loadExerciseHistory(key) },
+                                onCloseExerciseHistory = { store.clearSelectedExerciseHistory() },
+                                onOpenCompletedSession = { sid -> store.openCompletedSessionForEdit(sid) },
+                                onCloseEditingSession = { store.closeEditingCompletedSession() },
+                                onUpsertCompletedSet = { sid, exId, setNum, w, r, note, done ->
+                                    store.upsertWorkoutSet(sid, exId, setNum, w, r, note, done)
+                                },
+                                onDeleteCompletedSession = { sid -> store.deleteWorkoutSession(sid) },
+                            )
+
+                            AppDestination.LISTS -> MediaListsScreen(
+                                state = state,
+                                onOpenDrawer = { drawerOpen = true },
+                                onCreateItem = { kind, title, reason, url, tags ->
+                                    store.createMediaItem(kind, title, reason, url, tags)
+                                },
+                                onUpdateItem = { id, kind, title, reason, url, tags, status ->
+                                    store.updateMediaItem(id, kind, title, reason, url, tags, status)
+                                },
+                                onSetStatus = { id, status -> store.setMediaItemStatus(id, status) },
+                                onDeleteItem = { id -> store.deleteMediaItem(id) },
+                                onAskRecommendation = { prompt ->
+                                    chatPrefill = prompt
+                                    destination = AppDestination.AGENT
+                                },
+                            )
+
+                            AppDestination.AGENT -> AgentChatScreen(
+                                state = state,
+                                prefillPrompt = chatPrefill,
+                                onPrefillConsumed = { chatPrefill = null },
+                                onOpenDrawer = { drawerOpen = true },
+                                onSendMessage = { store.sendChat(it) },
+                                onUndo = { store.undoLastChange() },
+                                onReschedule = { store.rescheduleNow() },
+                                onPickPdf = { onRequestPdfPick(PdfPickTarget.TIMETABLE, null) },
+                            )
+                        }
+                    }
+
+                    // Floating 3-Tab Pill Dock + Detached `+` Quick-Add Button
+                    AnimatedVisibility(
+                        visible = dockVisible,
+                        enter = fadeIn() + slideInVertically { it },
+                        exit = fadeOut() + slideOutVertically { it },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                    ) {
+                        FloatingDockBar(
+                            selected = destination.toDockOrNull(),
+                            pendingProposalCount = pendingCount,
+                            onSelect = { destination = it.destination },
+                            onQuickAdd = { showQuickAdd = true },
+                        )
+                    }
+                }
+            }
+
+            // Layer 3: Full-Screen Overlays (rendered ABOVE PerspectiveDrawerScaffold)
+            AnimatedVisibility(
+                visible = showSettings,
+                enter = fadeIn() + slideInVertically { it / 8 },
+                exit = fadeOut() + slideOutVertically { it / 8 },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .atmosphericBackground()
+                        .statusBarsPadding(),
+                ) {
                     SettingsScreen(
                         state = state,
                         onBack = { showSettings = false },
@@ -156,132 +388,7 @@ fun RoutineApp(
                         onSetDarkTheme = { store.setDarkTheme(it) },
                         onToggleHideSleep = { store.toggleHideSleepInWeek() },
                     )
-                } else {
-                    when (destination) {
-                        MobileDestination.TODAY -> TodayScreen(
-                            state = state,
-                            onRefresh = { store.refreshAll() },
-                            onUndo = { store.undoLastChange() },
-                            onReschedule = { store.rescheduleNow() },
-                            onCompleteBlockSession = { block, mins, wholeTask ->
-                                store.completeBlockSession(block, mins, wholeTask)
-                            },
-                            onReportBlockDelay = { block, extra ->
-                                val taskId = block.refId
-                                if (taskId != null) {
-                                    store.reportTaskDelay(taskId, extraMinutes = extra)
-                                }
-                            },
-                            onToggleBlockLock = { block -> store.setBlockLocked(block.id, !block.isLocked) },
-                            onStartFocus = { block -> handleStartFocusBlock(block) },
-                            onApproveProposal = { prop -> store.approveProposal(prop) },
-                            onRejectProposal = { id -> store.rejectProposal(id) },
-                            onOpenSettings = { showSettings = true },
-                            onOpenCoursesPdf = {
-                                plansInitialTab = 2
-                                destination = MobileDestination.PLANS
-                            },
-                            onOpenProject = { projId ->
-                                focusedProjectId = projId
-                                plansInitialTab = 0
-                                destination = MobileDestination.PLANS
-                            },
-                            onOpenPlansTab = { tabIdx ->
-                                plansInitialTab = tabIdx.coerceIn(0, 3)
-                                destination = MobileDestination.PLANS
-                            },
-                            onStartWorkoutTemplate = { tplId -> store.startWorkoutSession(tplId) },
-                            onResumeWorkoutSession = { sid -> store.resumeActiveWorkout(sid) },
-                        )
-
-                        MobileDestination.WEEK -> WeekScreen(
-                            state = state,
-                            onShiftWeek = { store.shiftWeek(it) },
-                            onResetWeek = { store.resetToCurrentWeek() },
-                            onSelectDate = { store.selectDate(it) },
-                            onToggleHideSleep = { store.toggleHideSleepInWeek() },
-                            onToggleBlockLock = { block -> store.setBlockLocked(block.id, !block.isLocked) },
-                            onCompleteBlockSession = { block, mins, wholeTask ->
-                                store.completeBlockSession(block, mins, wholeTask)
-                            },
-                            onReportBlockDelay = { block, extra ->
-                                val taskId = block.refId
-                                if (taskId != null) {
-                                    store.reportTaskDelay(taskId, extraMinutes = extra)
-                                }
-                            },
-                            onStartFocus = { block -> handleStartFocusBlock(block) },
-                        )
-
-                        MobileDestination.PLANS -> ProjectsAndCoursesScreen(
-                            state = state,
-                            initialTab = plansInitialTab,
-                            focusedProjectId = focusedProjectId,
-                            platformBackHandler = platformBackHandler,
-                            onFocusedProjectConsumed = { focusedProjectId = null },
-                            onCreateProject = { name, prio -> store.createProject(name, prio) },
-                            onUpdateProjectPriority = { id, prio -> store.updateProjectPriority(id, prio) },
-                            onCreateTask = { projectId, title, mins -> store.createTask(projectId, title, mins) },
-                            onMarkTaskDone = { taskId -> store.reportTaskDone(taskId) },
-                            onReportTaskDelay = { taskId -> store.reportTaskDelay(taskId, 60) },
-                            onAskAgentBreakdown = { project ->
-                                chatPrefill = "Quebre o projeto \"${project.name}\" em subtarefas executáveis com estimativas e encaixe na minha semana."
-                                destination = MobileDestination.AGENT
-                            },
-                            onCreateHabit = { name, mins, target -> store.createHabit(name, mins, target) },
-                            onPickPdf = { hint -> onRequestPdfPick(PdfPickTarget.TIMETABLE, hint) },
-                            onUpdateTimetable = { store.updateEditingTimetable(it) },
-                            onConfirmPdfProposal = { prop, tt -> store.approveProposal(prop, tt) },
-                            onRejectProposal = { id -> store.rejectProposal(id) },
-                            onPickWorkoutPdf = { onRequestPdfPick(PdfPickTarget.WORKOUT, null) },
-                            onActivateWorkoutProgram = { pid, startOrder, hid ->
-                                store.activateWorkoutProgram(pid, startOrder, hid)
-                            },
-                            onDeleteWorkoutProgram = { pid -> store.deleteWorkoutProgram(pid) },
-                            onUpdateWorkoutProgramSettings = { pid, order, updHabit, hid ->
-                                store.updateWorkoutProgramSettings(pid, order, updHabit, hid)
-                            },
-                            onStartWorkout = { tplId -> store.startWorkoutSession(tplId) },
-                            onResumeWorkout = { sid -> store.resumeActiveWorkout(sid) },
-                            onLoadExerciseHistory = { key -> store.loadExerciseHistory(key) },
-                            onCloseExerciseHistory = { store.clearSelectedExerciseHistory() },
-                            onOpenCompletedSession = { sid -> store.openCompletedSessionForEdit(sid) },
-                            onCloseEditingSession = { store.closeEditingCompletedSession() },
-                            onUpsertCompletedSet = { sid, exId, setNum, w, r, note, done ->
-                                store.upsertWorkoutSet(sid, exId, setNum, w, r, note, done)
-                            },
-                            onDeleteCompletedSession = { sid -> store.deleteWorkoutSession(sid) },
-                        )
-
-                        MobileDestination.AGENT -> AgentChatScreen(
-                            state = state,
-                            prefillPrompt = chatPrefill,
-                            onPrefillConsumed = { chatPrefill = null },
-                            onSendMessage = { store.sendChat(it) },
-                            onUndo = { store.undoLastChange() },
-                            onReschedule = { store.rescheduleNow() },
-                            onPickPdf = { onRequestPdfPick(PdfPickTarget.TIMETABLE, null) },
-                        )
-                    }
                 }
-            }
-
-            // Floating Pill Dock + Detached `+` Quick-Add Button
-            AnimatedVisibility(
-                visible = dockVisible,
-                enter = fadeIn() + slideInVertically { it },
-                exit = fadeOut() + slideOutVertically { it },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-            ) {
-                FloatingDockBar(
-                    selected = destination,
-                    pendingProposalCount = pendingCount,
-                    onSelect = { destination = it },
-                    onQuickAdd = { showQuickAdd = true },
-                )
             }
 
             // Full-screen Focus Session Overlay (snapshot-backed so SSE reschedules never drop active focus)
@@ -351,7 +458,7 @@ fun RoutineApp(
                 )
             }
 
-            // Contextual feedback banner with Undo (rendered ABOVE full-screen overlays so mid-workout errors/toasts are visible)
+            // Contextual feedback banner with Undo (rendered ABOVE drawer and full-screen overlays)
             AnimatedVisibility(
                 visible = state.banner != null,
                 enter = fadeIn() + slideInVertically { -it },
@@ -379,14 +486,215 @@ fun RoutineApp(
                     currentFocusBlock = currentFocusBlock,
                     onDismiss = { showQuickAdd = false },
                     onCreateTask = { projectId, title, mins -> store.createTask(projectId, title, mins) },
+                    onCreateMediaItem = { kind, title, reason, url, tags ->
+                        store.createMediaItem(kind, title, reason, url, tags)
+                    },
                     onSendAgentPrompt = { prompt ->
                         store.sendChat(prompt)
-                        destination = MobileDestination.AGENT
+                        destination = AppDestination.AGENT
                     },
                     onCreateProject = { name, prio -> store.createProject(name, prio) },
                     onCreateHabit = { name, mins, target -> store.createHabit(name, mins, target) },
                     onPickPdf = { onRequestPdfPick(PdfPickTarget.TIMETABLE, null) },
                     onStartFocus = { block -> handleStartFocusBlock(block) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoutineDrawerMenu(
+    state: RoutineUiState,
+    selected: AppDestination,
+    pendingProposalCount: Int,
+    onSelectDestination: (AppDestination) -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalRoutineColors.current
+    val activeProjectsCount = remember(state.overview?.projects) {
+        state.overview?.projects.orEmpty().count { it.status == ProjectStatus.ACTIVE }
+    }
+    val nextWorkoutBadge = state.workoutDashboard?.nextWorkout?.template?.let { "Treino ${it.code}" }
+    val activeListsCount = state.mediaCounts.totalActive
+
+    Column(
+        modifier = Modifier
+            .fillMaxHeight()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 18.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // App Identity + Server Status
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "Routine",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = cs.onSurface,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    val dotColor = when (state.connectionStatus) {
+                        ConnectionStatus.ONLINE -> ext.success
+                        ConnectionStatus.CONNECTING -> cs.tertiary
+                        ConnectionStatus.OFFLINE -> cs.error
+                        ConnectionStatus.UNCONFIGURED -> cs.outline
+                    }
+                    val statusLabel = when (state.connectionStatus) {
+                        ConnectionStatus.ONLINE -> "Servidor conectado"
+                        ConnectionStatus.CONNECTING -> "Sincronizando..."
+                        ConnectionStatus.OFFLINE -> "Offline"
+                        ConnectionStatus.UNCONFIGURED -> "Não configurado"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            DrawerNavRow(
+                label = "Hoje",
+                subtitle = "Resumo e agenda",
+                icon = RoutineIcons.today(filled = selected == AppDestination.TODAY),
+                selected = selected == AppDestination.TODAY,
+                badge = if (pendingProposalCount > 0) "$pendingProposalCount" else null,
+                onClick = { onSelectDestination(AppDestination.TODAY) },
+            )
+
+            Spacer(Modifier.height(6.dp))
+            HorizontalDivider(color = ext.divider, modifier = Modifier.padding(horizontal = 8.dp))
+            Spacer(Modifier.height(4.dp))
+
+            Text(
+                text = "ÁREAS",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+            )
+
+            DrawerNavRow(
+                label = "Planos",
+                subtitle = "Projetos · Hábitos · Aulas",
+                icon = RoutineIcons.projects(filled = selected == AppDestination.PLANS),
+                selected = selected == AppDestination.PLANS,
+                badge = if (activeProjectsCount > 0) "$activeProjectsCount" else null,
+                onClick = { onSelectDestination(AppDestination.PLANS) },
+            )
+
+            DrawerNavRow(
+                label = "Academia",
+                subtitle = "Treinos e cargas",
+                icon = RoutineIcons.Dumbbell,
+                selected = selected == AppDestination.WORKOUTS,
+                badge = nextWorkoutBadge,
+                onClick = { onSelectDestination(AppDestination.WORKOUTS) },
+            )
+
+            DrawerNavRow(
+                label = "Listas",
+                subtitle = "Ler · Ouvir · Assistir",
+                icon = RoutineIcons.lists(filled = selected == AppDestination.LISTS),
+                selected = selected == AppDestination.LISTS,
+                badge = if (activeListsCount > 0) "$activeListsCount" else null,
+                onClick = { onSelectDestination(AppDestination.LISTS) },
+            )
+        }
+
+        // Bottom-pinned Settings footer
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            HorizontalDivider(color = ext.divider, modifier = Modifier.padding(horizontal = 8.dp))
+            DrawerNavRow(
+                label = "Ajustes",
+                subtitle = "Servidor, tema e conexão",
+                icon = RoutineIcons.settings(filled = false),
+                selected = false,
+                badge = null,
+                onClick = onOpenSettings,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrawerNavRow(
+    label: String,
+    subtitle: String,
+    icon: ImageVector,
+    selected: Boolean,
+    badge: String?,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalRoutineColors.current
+    val bg = if (selected) ext.pillActiveBg else Color.Transparent
+    val fg = if (selected) ext.pillActiveFg else cs.onSurface
+    val subFg = if (selected) ext.pillActiveFg.copy(alpha = 0.72f) else cs.onSurfaceVariant
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(RoutineRadius.LG))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = fg,
+            modifier = Modifier.size(20.dp),
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                ),
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = subFg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!badge.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (selected) ext.pillActiveFg.copy(alpha = 0.14f) else cs.surfaceContainerHigh)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall.tabularMono(ext.monoFont).copy(
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = if (selected) ext.pillActiveFg else cs.onSurfaceVariant,
                 )
             }
         }

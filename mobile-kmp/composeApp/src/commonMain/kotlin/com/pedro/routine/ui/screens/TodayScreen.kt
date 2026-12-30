@@ -43,6 +43,7 @@ import com.pedro.routine.model.Priority
 import com.pedro.routine.model.ProjectStatus
 import com.pedro.routine.model.ProposalPayload
 import com.pedro.routine.model.TimeBlock
+import com.pedro.routine.model.buildMediaHomeHighlight
 import com.pedro.routine.model.computeHabitWeekProgress
 import com.pedro.routine.model.computeProjectProgress
 import com.pedro.routine.model.computeTodaySummary
@@ -83,6 +84,7 @@ import kotlin.math.roundToInt
 @Composable
 fun TodayScreen(
     state: RoutineUiState,
+    onOpenDrawer: () -> Unit,
     onRefresh: () -> Unit,
     onUndo: () -> Unit,
     onReschedule: () -> Unit,
@@ -96,6 +98,9 @@ fun TodayScreen(
     onOpenCoursesPdf: () -> Unit,
     onOpenProject: (String) -> Unit,
     onOpenPlansTab: (Int) -> Unit,
+    onOpenWorkouts: () -> Unit = {},
+    onOpenLists: () -> Unit = {},
+    onAskMediaRecommendation: (String) -> Unit = {},
     onStartWorkoutTemplate: (String) -> Unit = {},
     onResumeWorkoutSession: (String) -> Unit = {},
 ) {
@@ -171,43 +176,54 @@ fun TodayScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = greetingForHourPt(localNow.hour),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = cs.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    TactileCircleIconButton(
+                        icon = RoutineIcons.Menu,
+                        contentDescription = "Abrir menu",
+                        onClick = onOpenDrawer,
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        val dotColor = when (state.connectionStatus) {
-                            ConnectionStatus.ONLINE -> ext.success
-                            ConnectionStatus.CONNECTING -> cs.tertiary
-                            ConnectionStatus.OFFLINE -> cs.error
-                            ConnectionStatus.UNCONFIGURED -> cs.outline
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(dotColor),
-                        )
-                        val statusText = when (state.connectionStatus) {
-                            ConnectionStatus.ONLINE -> formatDatePt(today)
-                            ConnectionStatus.CONNECTING -> "Sincronizando..."
-                            ConnectionStatus.OFFLINE -> "Offline · toque para atualizar"
-                            ConnectionStatus.UNCONFIGURED -> "Servidor não configurado"
-                        }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
+                            text = greetingForHourPt(localNow.hour),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = cs.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            val dotColor = when (state.connectionStatus) {
+                                ConnectionStatus.ONLINE -> ext.success
+                                ConnectionStatus.CONNECTING -> cs.tertiary
+                                ConnectionStatus.OFFLINE -> cs.error
+                                ConnectionStatus.UNCONFIGURED -> cs.outline
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                            )
+                            val statusText = when (state.connectionStatus) {
+                                ConnectionStatus.ONLINE -> formatDatePt(today)
+                                ConnectionStatus.CONNECTING -> "Sincronizando..."
+                                ConnectionStatus.OFFLINE -> "Offline · toque para atualizar"
+                                ConnectionStatus.UNCONFIGURED -> "Servidor não configurado"
+                            }
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
 
@@ -225,12 +241,6 @@ fun TodayScreen(
                         contentDescription = "Atualizar agenda",
                         onClick = onRefresh,
                         tint = if (state.isLoading) cs.primary else cs.onSurfaceVariant,
-                    )
-                    TactileCircleIconButton(
-                        icon = RoutineIcons.settings(filled = false),
-                        contentDescription = "Abrir Ajustes",
-                        onClick = onOpenSettings,
-                        tint = cs.onSurfaceVariant,
                     )
                 }
             }
@@ -382,7 +392,7 @@ fun TodayScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .tactileCard(shape = RoundedCornerShape(RoutineRadius.BentoCard))
-                        .clickable { onOpenPlansTab(3) }
+                        .clickable { onOpenWorkouts() }
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -437,6 +447,192 @@ fun TodayScreen(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
                     ) {
                         Text("Começar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 4d. Listas (Ler / Ouvir / Assistir) Reference Bento Card
+        if (state.overview != null || state.mediaItems.isNotEmpty()) {
+            item(key = "media_lists_card") {
+                val mediaSummary = remember(state.mediaItems, state.mediaCounts) {
+                    buildMediaHomeHighlight(state.mediaItems, state.mediaCounts)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tactileCard(shape = RoundedCornerShape(RoutineRadius.BentoCard))
+                        .clickable(onClick = onOpenLists)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(RoutineRadius.MD))
+                                    .background(cs.tertiaryContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = RoutineIcons.lists(filled = true),
+                                    contentDescription = null,
+                                    tint = cs.onTertiaryContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = "Listas",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = cs.onSurface,
+                                )
+                                Text(
+                                    text = if (mediaSummary.totalActive > 0) {
+                                        "${mediaSummary.totalActive} ativos · ${mediaSummary.activeRead} ler · ${mediaSummary.activeListen} ouvir · ${mediaSummary.activeWatch} assistir"
+                                    } else {
+                                        "Ler · Ouvir · Assistir"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.tabularMono(ext.monoFont),
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(cs.primaryContainer)
+                                .clickable { onAskMediaRecommendation(DEFAULT_MEDIA_RECOMMENDATION_PROMPT) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = RoutineIcons.agent(filled = true),
+                                    contentDescription = null,
+                                    tint = cs.onPrimaryContainer,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = "Indicar",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = cs.onPrimaryContainer,
+                                )
+                            }
+                        }
+                    }
+
+                    when {
+                        mediaSummary.inProgressItems.isNotEmpty() -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                mediaSummary.inProgressItems.forEach { item ->
+                                    val accent = mediaKindAccent(item.kind)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(RoutineRadius.MD))
+                                            .background(cs.surfaceContainer)
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(accent.copy(alpha = 0.16f))
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        ) {
+                                            Text(
+                                                text = item.kind.labelPt,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = accent,
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = item.title,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = cs.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = item.reason,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = cs.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        mediaSummary.latestQueuedItem != null -> {
+                            val latest = mediaSummary.latestQueuedItem!!
+                            val accent = mediaKindAccent(latest.kind)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(RoutineRadius.MD))
+                                    .background(cs.surfaceContainer)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(accent.copy(alpha = 0.16f))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        text = latest.kind.labelPt,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = accent,
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = latest.title,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = latest.reason,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+
+                        else -> {
+                            Text(
+                                text = "Salve livros, podcasts ou vídeos com o motivo para pedir recomendações aos agentes.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
