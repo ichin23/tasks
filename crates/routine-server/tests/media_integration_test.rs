@@ -375,3 +375,301 @@ async fn test_media_rest_validation_errors() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn test_mcp_tools_list_and_media_lifecycle() {
+    let (router, _) = setup_app().await;
+
+    // 1. tools/list exposes all 4 media tools and semantic guidance
+    let (status, val) = send_json(
+        &router,
+        "POST",
+        "/mcp",
+        Some("test-mcp-secret"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": {}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tools = val["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(names.contains(&"add_media_item"));
+    assert!(names.contains(&"list_media_items"));
+    assert!(names.contains(&"update_media_item"));
+    assert!(names.contains(&"delete_media_item"));
+
+    let list_tool = tools
+        .iter()
+        .find(|t| t["name"] == "list_media_items")
+        .unwrap();
+    let desc = list_tool["description"].as_str().unwrap();
+    assert!(
+        desc.contains("query") && desc.contains("reason"),
+        "expected semantic guidance in list_media_items description, got: {desc}"
+    );
+
+    // 2. add_media_item with blank reason returns isError: true
+    let (status, val) = send_json(
+        &router,
+        "POST",
+        "/mcp",
+        Some("test-mcp-secret"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "add_media_item",
+                "arguments": {
+                    "kind": "read",
+                    "title": "Livro sem motivo",
+                    "reason": "   "
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["result"]["isError"], true);
+
+    // 3. add_media_item valid book + podcast
+    let (_, val_book) = send_json(
+        &router,
+        "POST",
+        "/mcp",
+        Some("test-mcp-secret"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "add_media_item",
+                "arguments": {
+                    "kind": "read",
+                    "title": "Meditações",
+                    "reason": "Para lidar com ansiedade e foco no que controlo",
+                    "url": "https://example.com/meditacoes",
+                    "tags": ["estoicismo", "foco"]
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(val_book["result"]["isError"], false);
+    let book_id = val_book["result"]["structuredContent"]["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (_, val_pod) = send_json(
+        &router,
+        "POST",
+        "/mcp",
+        Some("test-mcp-secret"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "add_media_item",
+                "arguments": {
+                    "kind": "listen",
+                    "title": "Huberman Lab — Sono",
+                    "reason": "Melhorar higiene do sono"
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(val_pod["result"]["isError"], false);
+
+    // 4. list_media_items filtered by kind=read without query returns full active read list
+    let (_, val_list) = send_json(
+        &router,
+        "POST",
+        "/mcp",
+        Some("test-mcp-secret"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "list_media_items",
+                "arguments": { "kind": "read" }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(val_list["result"]["isError"], false);
+    let list_resp: MediaListResponse =
+        serde_json::from_value(val_list["result"]["structuredContent"].clone()).unwrap();
+    assert_eq!(list_resp.items.len(), 1);
+    assert_eq!(list_resp.items[0].title, "Meditações");
+    assert_eq!(
+        list_resp.items[0].reason,
+        "Para lidar com ansiedade e foco no que controlo"
+    );
+    assert_eq!(list_resp.counts.total_active, 2);
+    assert_eq!(list_resp.counts.active_read, 1);
+    assert_eq!(list_resp.counts.active_listen, 1);
+
+    // 5. update_media_item -> done & clear url
+    let (_, val_upd) = send_json(
+        &router,
+        "POST",
+        "/mcp",
+        Some("test-mcp-secret"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "update_media_item",
+                "arguments": {
+                    "item_id": book_id,
+                    "status": "done",
+                    "url": ""
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(val_upd["result"]["isError"], false);
+    assert_eq!(
+        val_upd["result"]["structuredContent"]["item"]["status"],
+        "done"
+    );
+    assert!(val_upd["result"]["structuredContent"]["item"]["url"].is_null());
+
+    // Default active list now excludes done book; status=done includes it
+    let (_, val_active) = send_json(
+        &router,
+        "POST",
+        "/mcp",
+        Some("test-mcp-secret"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "list_media_items",
+                "arguments": { "kind": "read" }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(
+        val_active["result"]["structuredContent"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let (_, val_done) = send_json(
+        &router,
+        "POST",
+        "/mcp",
+        Some("test-mcp-secret"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "list_media_items",
+                "arguments": { "kind": "read", "status": "done" }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(
+        val_done["result"]["structuredContent"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // 6. delete_media_item
+    let (_, val_del) = send_json(
+        &router,
+        "POST",
+        "/mcp",
+        Some("test-mcp-secret"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "delete_media_item",
+                "arguments": { "item_id": book_id }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(val_del["result"]["isError"], false);
+    assert_eq!(val_del["result"]["structuredContent"]["deleted"], true);
+}
+
+#[tokio::test]
+async fn test_deterministic_listas_command_and_truncation() {
+    let (_router, state) = setup_app().await;
+
+    // Empty list shortcut
+    let empty_resp = state
+        .agent
+        .handle_message("agent_whatsapp", "listas")
+        .await
+        .unwrap();
+    assert!(
+        empty_resp.reply.to_lowercase().contains("nenhum"),
+        "expected empty list reply, got: {}",
+        empty_resp.reply
+    );
+
+    // Seed 23 active items
+    for i in 1..=23 {
+        let kind = match i % 3 {
+            0 => MediaKind::Watch,
+            1 => MediaKind::Read,
+            _ => MediaKind::Listen,
+        };
+        state
+            .service
+            .create_media_item(routine_core::media::CreateMediaItemRequest {
+                kind,
+                title: format!("Item {i:02}"),
+                reason: format!("Motivo interessante número {i}"),
+                url: None,
+                tags: vec![],
+                status: if i == 1 {
+                    Some(MediaStatus::InProgress)
+                } else {
+                    Some(MediaStatus::Queued)
+                },
+            })
+            .await
+            .unwrap();
+    }
+
+    let resp = state
+        .agent
+        .handle_message("agent_whatsapp", "/fila")
+        .await
+        .unwrap();
+    let bullet_count = resp
+        .reply
+        .lines()
+        .filter(|l| l.starts_with("• "))
+        .count();
+    assert_eq!(bullet_count, 20, "expected 20 bullets, got:\n{}", resp.reply);
+    assert!(
+        resp.reply.contains("Em andamento") && resp.reply.contains("3"),
+        "expected in_progress label and +3 overflow, got:\n{}",
+        resp.reply
+    );
+}
