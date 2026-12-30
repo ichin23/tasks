@@ -16,8 +16,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -26,10 +30,13 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import com.pedro.routine.model.resolveDrawerSettleOpen
 import com.pedro.routine.ui.theme.ExpressiveSprings
 import com.pedro.routine.ui.theme.LocalRoutineColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -51,18 +58,30 @@ fun PerspectiveDrawerScaffold(
     val scope = rememberCoroutineScope()
 
     val progressAnim = remember { Animatable(if (isOpen) 1f else 0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
 
-    LaunchedEffect(isOpen) {
-        val target = if (isOpen) 1f else 0f
-        if (progressAnim.targetValue != target || progressAnim.value != target) {
+    val currentIsOpen by rememberUpdatedState(isOpen)
+    val currentGesturesEnabled by rememberUpdatedState(gesturesEnabled)
+    val currentOnOpenChange by rememberUpdatedState(onOpenChange)
+
+    fun animateToState(open: Boolean) {
+        settleJob?.cancel()
+        settleJob = scope.launch {
             progressAnim.animateTo(
-                targetValue = target,
+                targetValue = if (open) 1f else 0f,
                 animationSpec = ExpressiveSprings.defaultSpatial(),
             )
         }
     }
 
-    val backdropBrush = remember(ext.isDark, cs.surfaceContainerLowest, cs.surfaceContainerHigh, cs.primary) {
+    LaunchedEffect(isOpen) {
+        if (!isDragging) {
+            animateToState(isOpen)
+        }
+    }
+
+    val backdropBrush = remember(ext.isDark) {
         if (ext.isDark) {
             Brush.verticalGradient(
                 colors = listOf(
@@ -99,19 +118,20 @@ fun PerspectiveDrawerScaffold(
             cs.outlineVariant.copy(alpha = 0.75f * progress)
         }
 
-        // Layer 1: Backdrop Drawer Menu
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxHeight()
-                .width(maxDrawerDp)
-                .graphicsLayer {
-                    val menuAlpha = lerp(0.55f, 1f, progress)
-                    alpha = menuAlpha
-                    translationX = lerp(-24f, 0f, progress)
-                },
-            content = drawerContent,
-        )
+        // Layer 1: Backdrop Drawer Menu (composed only when visible so closed drawer never receives touches/TalkBack)
+        if (progress > 0.005f || isOpen) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width(maxDrawerDp)
+                    .graphicsLayer {
+                        alpha = lerp(0.55f, 1f, progress)
+                        translationX = lerp(-24f, 0f, progress)
+                    },
+                content = drawerContent,
+            )
+        }
 
         // Subtle depth ghost layer behind the scaled active screen
         if (progress > 0.02f) {
@@ -156,90 +176,124 @@ fun PerspectiveDrawerScaffold(
                     },
                 ),
         ) {
-            content()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (progress > 0.5f) {
+                            Modifier.clearAndSetSemantics {}
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                content()
+            }
 
-            // Left-edge drag opener when closed
-            if (gesturesEnabled && progress <= 0.05f) {
+            // Permanent left-edge drag opener (NEVER unmounts mid-drag as progress changes)
+            if (!isOpen) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .fillMaxHeight()
                         .width(24.dp)
-                        .pointerInput(gesturesEnabled, targetOffsetPx) {
+                        .pointerInput(targetOffsetPx) {
                             var lastDragDelta = 0f
+                            var startedOpen = false
                             detectHorizontalDragGestures(
+                                onDragStart = {
+                                    if (!currentGesturesEnabled) return@detectHorizontalDragGestures
+                                    settleJob?.cancel()
+                                    isDragging = true
+                                    lastDragDelta = 0f
+                                    startedOpen = currentIsOpen
+                                },
                                 onDragEnd = {
-                                    val shouldOpen = progressAnim.value > 0.32f || lastDragDelta > 8f
-                                    onOpenChange(shouldOpen)
-                                    scope.launch {
-                                        progressAnim.animateTo(
-                                            targetValue = if (shouldOpen) 1f else 0f,
-                                            animationSpec = ExpressiveSprings.defaultSpatial(),
-                                        )
-                                    }
+                                    if (!isDragging) return@detectHorizontalDragGestures
+                                    isDragging = false
+                                    val shouldOpen = resolveDrawerSettleOpen(
+                                        progress = progressAnim.value,
+                                        lastDragDeltaPx = lastDragDelta,
+                                        startedOpen = startedOpen,
+                                    )
+                                    currentOnOpenChange(shouldOpen)
+                                    animateToState(shouldOpen)
                                 },
                                 onDragCancel = {
-                                    val shouldOpen = progressAnim.value > 0.35f
-                                    onOpenChange(shouldOpen)
-                                    scope.launch {
-                                        progressAnim.animateTo(
-                                            targetValue = if (shouldOpen) 1f else 0f,
-                                            animationSpec = ExpressiveSprings.defaultSpatial(),
-                                        )
-                                    }
+                                    if (!isDragging) return@detectHorizontalDragGestures
+                                    isDragging = false
+                                    val shouldOpen = resolveDrawerSettleOpen(
+                                        progress = progressAnim.value,
+                                        lastDragDeltaPx = 0f,
+                                        startedOpen = startedOpen,
+                                    )
+                                    currentOnOpenChange(shouldOpen)
+                                    animateToState(shouldOpen)
                                 },
                                 onHorizontalDrag = { _, dragAmount ->
-                                    lastDragDelta = dragAmount
-                                    if (targetOffsetPx > 0f) {
-                                        val next = (progressAnim.value + dragAmount / targetOffsetPx).coerceIn(0f, 1f)
-                                        scope.launch { progressAnim.snapTo(next) }
+                                    if (!isDragging || !currentGesturesEnabled || targetOffsetPx <= 0f) {
+                                        return@detectHorizontalDragGestures
                                     }
+                                    lastDragDelta = dragAmount
+                                    val next = (progressAnim.value + dragAmount / targetOffsetPx).coerceIn(0f, 1f)
+                                    scope.launch { progressAnim.snapTo(next) }
                                 },
                             )
                         },
                 )
             }
 
-            // Touch-blocking + swipe-to-close overlay over the shrunk screen when open
-            if (progress > 0.05f) {
+            // Open-state tap-to-close + swipe-left-to-close scrim (keyed on isOpen so it NEVER unmounts mid-drag)
+            if (isOpen) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            onClick = { onOpenChange(false) },
+                            onClick = {
+                                currentOnOpenChange(false)
+                                animateToState(false)
+                            },
                         )
-                        .pointerInput(gesturesEnabled, targetOffsetPx) {
-                            if (!gesturesEnabled) return@pointerInput
+                        .pointerInput(targetOffsetPx) {
                             var lastDragDelta = 0f
                             detectHorizontalDragGestures(
+                                onDragStart = {
+                                    if (!currentGesturesEnabled) return@detectHorizontalDragGestures
+                                    settleJob?.cancel()
+                                    isDragging = true
+                                    lastDragDelta = 0f
+                                },
                                 onDragEnd = {
-                                    val shouldOpen = progressAnim.value > 0.55f && lastDragDelta >= -6f
-                                    onOpenChange(shouldOpen)
-                                    scope.launch {
-                                        progressAnim.animateTo(
-                                            targetValue = if (shouldOpen) 1f else 0f,
-                                            animationSpec = ExpressiveSprings.defaultSpatial(),
-                                        )
-                                    }
+                                    if (!isDragging) return@detectHorizontalDragGestures
+                                    isDragging = false
+                                    val shouldOpen = resolveDrawerSettleOpen(
+                                        progress = progressAnim.value,
+                                        lastDragDeltaPx = lastDragDelta,
+                                        startedOpen = true,
+                                    )
+                                    currentOnOpenChange(shouldOpen)
+                                    animateToState(shouldOpen)
                                 },
                                 onDragCancel = {
-                                    val shouldOpen = progressAnim.value > 0.5f
-                                    onOpenChange(shouldOpen)
-                                    scope.launch {
-                                        progressAnim.animateTo(
-                                            targetValue = if (shouldOpen) 1f else 0f,
-                                            animationSpec = ExpressiveSprings.defaultSpatial(),
-                                        )
-                                    }
+                                    if (!isDragging) return@detectHorizontalDragGestures
+                                    isDragging = false
+                                    val shouldOpen = resolveDrawerSettleOpen(
+                                        progress = progressAnim.value,
+                                        lastDragDeltaPx = 0f,
+                                        startedOpen = true,
+                                    )
+                                    currentOnOpenChange(shouldOpen)
+                                    animateToState(shouldOpen)
                                 },
                                 onHorizontalDrag = { _, dragAmount ->
-                                    lastDragDelta = dragAmount
-                                    if (targetOffsetPx > 0f) {
-                                        val next = (progressAnim.value + dragAmount / targetOffsetPx).coerceIn(0f, 1f)
-                                        scope.launch { progressAnim.snapTo(next) }
+                                    if (!isDragging || !currentGesturesEnabled || targetOffsetPx <= 0f) {
+                                        return@detectHorizontalDragGestures
                                     }
+                                    lastDragDelta = dragAmount
+                                    val next = (progressAnim.value + dragAmount / targetOffsetPx).coerceIn(0f, 1f)
+                                    scope.launch { progressAnim.snapTo(next) }
                                 },
                             )
                         },

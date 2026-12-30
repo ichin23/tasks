@@ -3,8 +3,62 @@ package com.pedro.routine.model
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+const val MEDIA_TITLE_MAX_CHARS = 200
+const val MEDIA_REASON_MAX_CHARS = 2000
+const val MEDIA_URL_MAX_CHARS = 1000
 const val MEDIA_MAX_TAGS = 10
 const val MEDIA_TAG_MAX_CHARS = 40
+
+data class MediaFormValidation(
+    val titleError: String? = null,
+    val reasonError: String? = null,
+    val urlError: String? = null,
+) {
+    val isValid: Boolean get() = titleError == null && reasonError == null && urlError == null
+}
+
+fun validateMediaFormInput(
+    title: String,
+    reason: String,
+    url: String,
+): MediaFormValidation {
+    val cleanTitle = title.trim()
+    val titleErr = when {
+        cleanTitle.isEmpty() -> "Informe o título."
+        cleanTitle.length > MEDIA_TITLE_MAX_CHARS -> "Máximo de $MEDIA_TITLE_MAX_CHARS caracteres."
+        else -> null
+    }
+    val cleanReason = reason.trim()
+    val reasonErr = when {
+        cleanReason.isEmpty() -> "Informe o motivo pelo qual você salvou."
+        cleanReason.length > MEDIA_REASON_MAX_CHARS -> "Máximo de $MEDIA_REASON_MAX_CHARS caracteres."
+        else -> null
+    }
+    val cleanUrl = url.trim()
+    val lowerUrl = cleanUrl.lowercase()
+    val urlErr = when {
+        cleanUrl.isEmpty() -> null
+        cleanUrl.length > MEDIA_URL_MAX_CHARS -> "Link muito longo (máximo $MEDIA_URL_MAX_CHARS caracteres)."
+        !lowerUrl.startsWith("http://") && !lowerUrl.startsWith("https://") ->
+            "O link deve começar com http:// ou https://."
+        else -> null
+    }
+    return MediaFormValidation(
+        titleError = titleErr,
+        reasonError = reasonErr,
+        urlError = urlErr,
+    )
+}
+
+fun resolveDrawerSettleOpen(
+    progress: Float,
+    lastDragDeltaPx: Float,
+    startedOpen: Boolean,
+): Boolean = if (!startedOpen) {
+    progress > 0.35f || lastDragDeltaPx > 8f
+} else {
+    progress > 0.55f && lastDragDeltaPx >= -6f
+}
 
 @Serializable
 enum class MediaKind(val wire: String, val labelPt: String) {

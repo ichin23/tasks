@@ -414,6 +414,7 @@ fun SegmentedPillTabs(
                 animationSpec = ExpressiveSprings.fastEffects(),
                 label = "seg_tab_fg_$idx",
             )
+            val isCompact = labels.size >= 4
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -421,12 +422,12 @@ fun SegmentedPillTabs(
                     .clip(CircleShape)
                     .background(bg, CircleShape)
                     .clickable { onSelect(idx) }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = if (isCompact) 6.dp else 12.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelLarge.copy(
+                    style = (if (isCompact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge).copy(
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     ),
                     color = fg,

@@ -39,7 +39,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.width
-import androidx.compose.ui.graphics.Color
 import com.pedro.routine.model.MediaKind
 import com.pedro.routine.model.Priority
 import com.pedro.routine.model.Project
@@ -47,8 +46,10 @@ import com.pedro.routine.model.ProjectStatus
 import com.pedro.routine.model.TimeBlock
 import com.pedro.routine.model.formatLocalTime
 import com.pedro.routine.model.parseTagsInput
+import com.pedro.routine.model.validateMediaFormInput
 import com.pedro.routine.ui.screens.mediaKindAccent
 import com.pedro.routine.ui.screens.mediaKindIcon
+import com.pedro.routine.ui.screens.mediaKindOnAccent
 import com.pedro.routine.ui.theme.ConnectedPrioritySelector
 import com.pedro.routine.ui.theme.ExpressiveActionButton
 import com.pedro.routine.ui.theme.LocalRoutineColors
@@ -94,6 +95,10 @@ fun QuickAddSheet(
     var mediaReason by remember { mutableStateOf("") }
     var mediaUrl by remember { mutableStateOf("") }
     var mediaTags by remember { mutableStateOf("") }
+    var mediaAttemptedSubmit by remember { mutableStateOf(false) }
+    val mediaValidation = remember(mediaTitle, mediaReason, mediaUrl) {
+        validateMediaFormInput(mediaTitle, mediaReason, mediaUrl)
+    }
 
     // Agent prompt state
     var agentPrompt by remember { mutableStateOf("") }
@@ -269,6 +274,7 @@ fun QuickAddSheet(
                         MediaKind.entries.forEach { entry ->
                             val selected = entry == mediaKind
                             val accent = mediaKindAccent(entry)
+                            val onAccent = mediaKindOnAccent(entry)
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
@@ -282,7 +288,7 @@ fun QuickAddSheet(
                                 Icon(
                                     imageVector = mediaKindIcon(entry),
                                     contentDescription = null,
-                                    tint = if (selected) Color.White else cs.onSurfaceVariant,
+                                    tint = if (selected) onAccent else cs.onSurfaceVariant,
                                     modifier = Modifier.size(15.dp),
                                 )
                                 Spacer(Modifier.width(5.dp))
@@ -291,7 +297,7 @@ fun QuickAddSheet(
                                     style = MaterialTheme.typography.labelLarge.copy(
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     ),
-                                    color = if (selected) Color.White else cs.onSurface,
+                                    color = if (selected) onAccent else cs.onSurface,
                                 )
                             }
                         }
@@ -302,6 +308,12 @@ fun QuickAddSheet(
                         onValueChange = { mediaTitle = it },
                         label = { Text("Título") },
                         placeholder = { Text("Ex.: Meditações — Marco Aurélio") },
+                        isError = mediaAttemptedSubmit && mediaValidation.titleError != null,
+                        supportingText = if (mediaAttemptedSubmit && mediaValidation.titleError != null) {
+                            { Text(mediaValidation.titleError!!) }
+                        } else {
+                            null
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -311,6 +323,12 @@ fun QuickAddSheet(
                         onValueChange = { mediaReason = it },
                         label = { Text("Por que você salvou?") },
                         placeholder = { Text("Ex.: para lidar com ansiedade e foco no que controlo") },
+                        isError = mediaAttemptedSubmit && mediaValidation.reasonError != null,
+                        supportingText = if (mediaAttemptedSubmit && mediaValidation.reasonError != null) {
+                            { Text(mediaValidation.reasonError!!) }
+                        } else {
+                            null
+                        },
                         minLines = 2,
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth(),
@@ -321,6 +339,12 @@ fun QuickAddSheet(
                         onValueChange = { mediaUrl = it },
                         label = { Text("Link (opcional)") },
                         placeholder = { Text("https://...") },
+                        isError = mediaAttemptedSubmit && mediaValidation.urlError != null,
+                        supportingText = if (mediaAttemptedSubmit && mediaValidation.urlError != null) {
+                            { Text(mediaValidation.urlError!!) }
+                        } else {
+                            null
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -336,6 +360,8 @@ fun QuickAddSheet(
 
                     ExpressiveActionButton(
                         onClick = {
+                            mediaAttemptedSubmit = true
+                            if (!mediaValidation.isValid) return@ExpressiveActionButton
                             onCreateMediaItem(
                                 mediaKind,
                                 mediaTitle.trim(),
@@ -347,7 +373,7 @@ fun QuickAddSheet(
                         },
                         enabled = mediaTitle.isNotBlank() && mediaReason.isNotBlank(),
                         containerColor = mediaKindAccent(mediaKind),
-                        contentColor = Color.White,
+                        contentColor = mediaKindOnAccent(mediaKind),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(RoutineIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))

@@ -10,9 +10,14 @@ import com.pedro.routine.model.buildMediaHomeHighlight
 import com.pedro.routine.model.filterMediaItems
 import com.pedro.routine.model.formatTagsInput
 import com.pedro.routine.model.parseTagsInput
+import com.pedro.routine.model.resolveDrawerSettleOpen
+import com.pedro.routine.model.validateMediaFormInput
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class MediaHelpersTest {
 
@@ -174,5 +179,58 @@ class MediaHelpersTest {
         val emptySummary = buildMediaHomeHighlight(emptyList(), MediaCounts())
         assertEquals(0, emptySummary.totalActive)
         assertNull(emptySummary.latestQueuedItem)
+    }
+
+    @Test
+    fun testValidateMediaFormInputChecksTitleReasonUrlAndLengths() {
+        val okBlankUrl = validateMediaFormInput("Meditações", "Para foco", "   ")
+        assertTrue(okBlankUrl.isValid)
+        assertNull(okBlankUrl.titleError)
+        assertNull(okBlankUrl.reasonError)
+        assertNull(okBlankUrl.urlError)
+
+        val okHttps = validateMediaFormInput("Meditações", "Para foco", "https://example.com/a")
+        assertTrue(okHttps.isValid)
+
+        val badScheme = validateMediaFormInput("Meditações", "Para foco", "example.com/no-scheme")
+        assertFalse(badScheme.isValid)
+        assertNotNull(badScheme.urlError)
+
+        val badJs = validateMediaFormInput("Meditações", "Para foco", "javascript:alert(1)")
+        assertFalse(badJs.isValid)
+        assertNotNull(badJs.urlError)
+
+        val badBlank = validateMediaFormInput("   ", "   ", "")
+        assertFalse(badBlank.isValid)
+        assertNotNull(badBlank.titleError)
+        assertNotNull(badBlank.reasonError)
+
+        val tooLongTitle = validateMediaFormInput("a".repeat(201), "Motivo", "")
+        assertFalse(tooLongTitle.isValid)
+        assertNotNull(tooLongTitle.titleError)
+
+        val tooLongReason = validateMediaFormInput("Título", "r".repeat(2001), "")
+        assertFalse(tooLongReason.isValid)
+        assertNotNull(tooLongReason.reasonError)
+
+        val tooLongUrl = validateMediaFormInput("Título", "Motivo", "https://example.com/" + "x".repeat(990))
+        assertFalse(tooLongUrl.isValid)
+        assertNotNull(tooLongUrl.urlError)
+    }
+
+    @Test
+    fun testResolveDrawerSettleOpenHandlesShortDragAndFling() {
+        // Short drag from closed (< 35% and no fling) settles cleanly closed (never wedged)
+        assertFalse(resolveDrawerSettleOpen(progress = 0.08f, lastDragDeltaPx = 0f, startedOpen = false))
+        // Drag past threshold opens
+        assertTrue(resolveDrawerSettleOpen(progress = 0.40f, lastDragDeltaPx = 0f, startedOpen = false))
+        // Quick rightward fling opens even at low progress
+        assertTrue(resolveDrawerSettleOpen(progress = 0.15f, lastDragDeltaPx = 14f, startedOpen = false))
+        // Quick leftward fling from open closes
+        assertFalse(resolveDrawerSettleOpen(progress = 0.80f, lastDragDeltaPx = -14f, startedOpen = true))
+        // Dragging open drawer past halfway closed settles closed
+        assertFalse(resolveDrawerSettleOpen(progress = 0.45f, lastDragDeltaPx = 0f, startedOpen = true))
+        // Small accidental nudge on open drawer stays open
+        assertTrue(resolveDrawerSettleOpen(progress = 0.82f, lastDragDeltaPx = -1f, startedOpen = true))
     }
 }

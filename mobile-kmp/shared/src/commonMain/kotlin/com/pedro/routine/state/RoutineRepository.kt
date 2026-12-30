@@ -1126,6 +1126,21 @@ class RoutineStore(
         }
     }
 
+    private fun requireMediaClient(): RoutineApiClient? {
+        val client = apiClient
+        if (client == null) {
+            _state.update {
+                it.copy(
+                    banner = BannerFeedback(
+                        message = "Configure o servidor em Ajustes para gerenciar sua lista.",
+                        isError = true,
+                    ),
+                )
+            }
+        }
+        return client
+    }
+
     fun createMediaItem(
         kind: MediaKind,
         title: String,
@@ -1133,7 +1148,7 @@ class RoutineStore(
         url: String?,
         tags: List<String>,
     ) {
-        val client = apiClient ?: return
+        val client = requireMediaClient() ?: return
         val cleanTitle = title.trim()
         val cleanReason = reason.trim()
         if (cleanTitle.isEmpty() || cleanReason.isEmpty()) return
@@ -1178,7 +1193,7 @@ class RoutineStore(
         tags: List<String>,
         status: MediaStatus,
     ) {
-        val client = apiClient ?: return
+        val client = requireMediaClient() ?: return
         val cleanTitle = title.trim()
         val cleanReason = reason.trim()
         if (cleanTitle.isEmpty() || cleanReason.isEmpty()) return
@@ -1216,7 +1231,7 @@ class RoutineStore(
     }
 
     fun setMediaItemStatus(id: String, status: MediaStatus) {
-        val client = apiClient ?: return
+        val client = requireMediaClient() ?: return
         if (!inFlightMedia.tryAcquire(id)) return
 
         scope.launch {
@@ -1249,7 +1264,7 @@ class RoutineStore(
     }
 
     fun deleteMediaItem(id: String) {
-        val client = apiClient ?: return
+        val client = requireMediaClient() ?: return
         if (!inFlightMedia.tryAcquire(id)) return
 
         scope.launch {

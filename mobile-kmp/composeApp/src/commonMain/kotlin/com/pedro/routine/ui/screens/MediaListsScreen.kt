@@ -54,6 +54,7 @@ import com.pedro.routine.model.MediaStatus
 import com.pedro.routine.model.filterMediaItems
 import com.pedro.routine.model.formatTagsInput
 import com.pedro.routine.model.parseTagsInput
+import com.pedro.routine.model.validateMediaFormInput
 import com.pedro.routine.state.RoutineUiState
 import com.pedro.routine.ui.theme.ExpressiveActionButton
 import com.pedro.routine.ui.theme.LocalRoutineColors
@@ -81,6 +82,16 @@ fun mediaKindAccent(kind: MediaKind): Color {
         MediaKind.READ -> cs.primary
         MediaKind.LISTEN -> cs.secondary
         MediaKind.WATCH -> cs.tertiary
+    }
+}
+
+@Composable
+fun mediaKindOnAccent(kind: MediaKind): Color {
+    val cs = MaterialTheme.colorScheme
+    return when (kind) {
+        MediaKind.READ -> cs.onPrimary
+        MediaKind.LISTEN -> cs.onSecondary
+        MediaKind.WATCH -> cs.onTertiary
     }
 }
 
@@ -204,6 +215,7 @@ fun MediaListsScreen(
                 count = counts.totalActive,
                 selected = selectedKind == null,
                 accentColor = cs.primary,
+                onAccentColor = cs.onPrimary,
                 onClick = { selectedKind = null },
             )
             MediaFilterPill(
@@ -211,6 +223,7 @@ fun MediaListsScreen(
                 count = counts.activeRead,
                 selected = selectedKind == MediaKind.READ,
                 accentColor = mediaKindAccent(MediaKind.READ),
+                onAccentColor = mediaKindOnAccent(MediaKind.READ),
                 icon = RoutineIcons.ReadBook,
                 onClick = { selectedKind = MediaKind.READ },
             )
@@ -219,6 +232,7 @@ fun MediaListsScreen(
                 count = counts.activeListen,
                 selected = selectedKind == MediaKind.LISTEN,
                 accentColor = mediaKindAccent(MediaKind.LISTEN),
+                onAccentColor = mediaKindOnAccent(MediaKind.LISTEN),
                 icon = RoutineIcons.Headphones,
                 onClick = { selectedKind = MediaKind.LISTEN },
             )
@@ -227,6 +241,7 @@ fun MediaListsScreen(
                 count = counts.activeWatch,
                 selected = selectedKind == MediaKind.WATCH,
                 accentColor = mediaKindAccent(MediaKind.WATCH),
+                onAccentColor = mediaKindOnAccent(MediaKind.WATCH),
                 icon = RoutineIcons.VideoPlay,
                 onClick = { selectedKind = MediaKind.WATCH },
             )
@@ -363,13 +378,14 @@ private fun MediaFilterPill(
     count: Int,
     selected: Boolean,
     accentColor: Color,
+    onAccentColor: Color,
     icon: ImageVector? = null,
     onClick: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalRoutineColors.current
     val bg = if (selected) accentColor else cs.surfaceContainer
-    val fg = if (selected) Color.White else cs.onSurface
+    val fg = if (selected) onAccentColor else cs.onSurface
 
     Row(
         modifier = Modifier
@@ -670,7 +686,9 @@ fun MediaItemSheet(
     var tagsRaw by remember(initialItem) { mutableStateOf(formatTagsInput(initialItem?.tags.orEmpty())) }
     var status by remember(initialItem) { mutableStateOf(initialItem?.status ?: MediaStatus.QUEUED) }
     var confirmDelete by remember(initialItem) { mutableStateOf(false) }
+    var attemptedSubmit by remember(initialItem) { mutableStateOf(false) }
 
+    val validation = remember(title, reason, url) { validateMediaFormInput(title, reason, url) }
     val canSubmit = title.isNotBlank() && reason.isNotBlank()
 
     ModalBottomSheet(
@@ -704,6 +722,7 @@ fun MediaItemSheet(
                 MediaKind.entries.forEach { entry ->
                     val selected = entry == kind
                     val accent = mediaKindAccent(entry)
+                    val onAccent = mediaKindOnAccent(entry)
                     Row(
                         modifier = Modifier
                             .weight(1f)
@@ -717,7 +736,7 @@ fun MediaItemSheet(
                         Icon(
                             imageVector = mediaKindIcon(entry),
                             contentDescription = null,
-                            tint = if (selected) Color.White else cs.onSurfaceVariant,
+                            tint = if (selected) onAccent else cs.onSurfaceVariant,
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(Modifier.width(6.dp))
@@ -726,7 +745,7 @@ fun MediaItemSheet(
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             ),
-                            color = if (selected) Color.White else cs.onSurface,
+                            color = if (selected) onAccent else cs.onSurface,
                         )
                     }
                 }
@@ -737,6 +756,12 @@ fun MediaItemSheet(
                 onValueChange = { title = it },
                 label = { Text("Título") },
                 placeholder = { Text("Ex.: Meditações — Marco Aurélio") },
+                isError = attemptedSubmit && validation.titleError != null,
+                supportingText = if (attemptedSubmit && validation.titleError != null) {
+                    { Text(validation.titleError!!) }
+                } else {
+                    null
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -746,6 +771,12 @@ fun MediaItemSheet(
                 onValueChange = { reason = it },
                 label = { Text("Por que você salvou?") },
                 placeholder = { Text("Ex.: para lidar melhor com ansiedade e foco no dia a dia") },
+                isError = attemptedSubmit && validation.reasonError != null,
+                supportingText = if (attemptedSubmit && validation.reasonError != null) {
+                    { Text(validation.reasonError!!) }
+                } else {
+                    null
+                },
                 minLines = 3,
                 maxLines = 5,
                 modifier = Modifier.fillMaxWidth(),
@@ -756,6 +787,12 @@ fun MediaItemSheet(
                 onValueChange = { url = it },
                 label = { Text("Link (opcional)") },
                 placeholder = { Text("https://...") },
+                isError = attemptedSubmit && validation.urlError != null,
+                supportingText = if (attemptedSubmit && validation.urlError != null) {
+                    { Text(validation.urlError!!) }
+                } else {
+                    null
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -797,6 +834,8 @@ fun MediaItemSheet(
 
             ExpressiveActionButton(
                 onClick = {
+                    attemptedSubmit = true
+                    if (!validation.isValid) return@ExpressiveActionButton
                     val cleanUrl = url.trim().takeIf { it.isNotEmpty() }
                     val parsedTags = parseTagsInput(tagsRaw)
                     if (initialItem != null) {
@@ -815,7 +854,7 @@ fun MediaItemSheet(
                 },
                 enabled = canSubmit,
                 containerColor = mediaKindAccent(kind),
-                contentColor = Color.White,
+                contentColor = mediaKindOnAccent(kind),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
