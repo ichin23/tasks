@@ -1,3 +1,5 @@
+mod google_calendar;
+pub use google_calendar::*;
 mod hydration;
 mod media;
 mod oauth;
@@ -645,11 +647,69 @@ impl Database {
         Ok(out)
     }
 
+    pub async fn get_time_block(&self, block_id: Uuid) -> Result<Option<TimeBlock>> {
+        let row = sqlx::query(
+            r#"SELECT id, kind, ref_id, course_id, title, start_at, end_at, is_locked, is_skipped, absence_weight, status
+               FROM time_blocks WHERE id = ?"#,
+        )
+        .bind(block_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+
+        match row {
+            Some(r) => Ok(Some(TimeBlock {
+                id: parse_uuid(&r.get::<String, _>("id"))?,
+                kind: BlockKind::from_str(&r.get::<String, _>("kind")),
+                ref_id: r
+                    .get::<Option<String>, _>("ref_id")
+                    .as_deref()
+                    .map(parse_uuid)
+                    .transpose()?,
+                course_id: r
+                    .get::<Option<String>, _>("course_id")
+                    .as_deref()
+                    .map(parse_uuid)
+                    .transpose()?,
+                title: r.get("title"),
+                start_at: parse_dt(&r.get::<String, _>("start_at"))?,
+                end_at: parse_dt(&r.get::<String, _>("end_at"))?,
+                is_locked: r.get::<i64, _>("is_locked") != 0,
+                is_skipped: r.get::<i64, _>("is_skipped") != 0,
+                absence_weight: r.get::<i64, _>("absence_weight").max(0) as u32,
+                status: BlockStatus::from_str(&r.get::<String, _>("status")),
+            })),
+            None => Ok(None),
+        }
+    }
+
     pub async fn insert_time_block(&self, b: &TimeBlock) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         insert_block_tx(&mut tx, b).await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    pub async fn update_time_block(&self, b: &TimeBlock) -> Result<bool> {
+        let res = sqlx::query(
+            r#"UPDATE time_blocks
+               SET kind = ?, ref_id = ?, course_id = ?, title = ?, start_at = ?, end_at = ?,
+                   is_locked = ?, is_skipped = ?, absence_weight = ?, status = ?
+               WHERE id = ?"#,
+        )
+        .bind(b.kind.as_str())
+        .bind(b.ref_id.map(|u| u.to_string()))
+        .bind(b.course_id.map(|u| u.to_string()))
+        .bind(&b.title)
+        .bind(b.start_at.to_rfc3339())
+        .bind(b.end_at.to_rfc3339())
+        .bind(if b.is_locked { 1i64 } else { 0i64 })
+        .bind(if b.is_skipped { 1i64 } else { 0i64 })
+        .bind(b.absence_weight as i64)
+        .bind(b.status.as_str())
+        .bind(b.id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
     }
 
     pub async fn delete_time_block(&self, block_id: Uuid) -> Result<bool> {
