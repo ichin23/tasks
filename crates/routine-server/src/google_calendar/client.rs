@@ -362,16 +362,19 @@ impl GoogleCalendarApi for ReqwestGoogleCalendarClient {
         redirect_uri: &str,
         code: &str,
     ) -> Result<OAuthTokenResponse, GoogleApiError> {
+        let mut form = vec![
+            ("code", code),
+            ("client_id", client_id),
+            ("client_secret", client_secret),
+            ("grant_type", "authorization_code"),
+        ];
+        if !redirect_uri.is_empty() {
+            form.push(("redirect_uri", redirect_uri));
+        }
         let resp = self
             .http
             .post(GOOGLE_TOKEN_ENDPOINT)
-            .form(&[
-                ("code", code),
-                ("client_id", client_id),
-                ("client_secret", client_secret),
-                ("redirect_uri", redirect_uri),
-                ("grant_type", "authorization_code"),
-            ])
+            .form(&form)
             .send()
             .await
             .map_err(|e| GoogleApiError::Other(e.to_string()))?;

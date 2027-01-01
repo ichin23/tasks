@@ -182,9 +182,7 @@ impl AppConfig {
     }
 
     pub fn is_google_calendar_configured(&self) -> bool {
-        !self.google_client_id.trim().is_empty()
-            && !self.google_client_secret.trim().is_empty()
-            && self.resolved_google_redirect_uri().is_some()
+        !self.google_client_id.trim().is_empty() && !self.google_client_secret.trim().is_empty()
     }
 
     pub fn primary_notification_target(&self) -> &str {

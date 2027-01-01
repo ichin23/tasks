@@ -60,8 +60,12 @@ impl GoogleCalendarSyncer {
                     .collect();
                 let project_maps = self.service.db.list_google_project_maps().await?;
                 let read_only_block_ids = self.service.db.list_read_only_google_block_ids().await?;
+                let oauth_client_id = configured
+                    .then(|| self.service.config.google_client_id.trim().to_string())
+                    .filter(|s| !s.is_empty());
                 Ok(GoogleCalendarStatus {
                     configured_on_server: configured,
+                    oauth_client_id,
                     connected: true,
                     account_email: Some(acc.account_email),
                     settings: acc.settings,
@@ -74,6 +78,9 @@ impl GoogleCalendarSyncer {
             }
             None => Ok(GoogleCalendarStatus {
                 configured_on_server: configured,
+                oauth_client_id: configured
+                    .then(|| self.service.config.google_client_id.trim().to_string())
+                    .filter(|s| !s.is_empty()),
                 connected: false,
                 account_email: None,
                 settings: GoogleCalendarSettings::default(),
@@ -156,6 +163,38 @@ impl GoogleCalendarSyncer {
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
 
+        self.finish_oauth_token_exchange(tokens).await
+    }
+
+    /// Exchanges a `serverAuthCode` obtained natively via Android Google Play Services
+    /// `AuthorizationClient` (uses empty `redirect_uri` per Google OAuth 2.0 spec).
+    pub async fn complete_native_auth_code(&self, code: &str) -> Result<GoogleCalendarStatus> {
+        let _guard = self.sync_lock.lock().await;
+        if !self.service.config.is_google_calendar_configured() {
+            bail!("Google Agenda não configurado no servidor (defina GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET).");
+        }
+        let trimmed = code.trim();
+        if trimmed.is_empty() {
+            bail!("Código de autorização do Google vazio.");
+        }
+        let tokens = self
+            .api
+            .exchange_code(
+                &self.service.config.google_client_id,
+                &self.service.config.google_client_secret,
+                "",
+                trimmed,
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        self.finish_oauth_token_exchange(tokens).await
+    }
+
+    async fn finish_oauth_token_exchange(
+        &self,
+        tokens: crate::google_calendar::client::OAuthTokenResponse,
+    ) -> Result<GoogleCalendarStatus> {
         let email = self
             .api
             .get_userinfo_email(&tokens.access_token)

@@ -64,6 +64,7 @@ struct MockState {
     patched_count: u32,
     deleted_count: u32,
     next_id: u32,
+    last_exchange_redirect_uri: Option<String>,
 }
 
 struct MockGoogleApi {
@@ -99,9 +100,10 @@ impl GoogleCalendarApi for MockGoogleApi {
         &self,
         _: &str,
         _: &str,
-        _: &str,
+        redirect_uri: &str,
         _: &str,
     ) -> Result<OAuthTokenResponse, GoogleApiError> {
+        self.state.lock().unwrap().last_exchange_redirect_uri = Some(redirect_uri.to_string());
         Ok(OAuthTokenResponse {
             access_token: "acc-tok".into(),
             refresh_token: Some("ref-tok".into()),
@@ -739,4 +741,58 @@ async fn patch_block_rejects_equal_or_inverted_time_range() {
     )
     .await;
     assert_eq!(st_inv, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn native_exchange_code_works_without_redirect_uri_and_exposes_oauth_client_id() {
+    let mut cfg = test_config(true);
+    cfg.mcp_public_base_url = None;
+    cfg.google_redirect_uri = None;
+    let db = Database::connect(&cfg.database_url).await.unwrap();
+    let service = RoutineService::new(db, cfg);
+    let api = Arc::new(MockGoogleApi::new());
+    let google_sync = GoogleCalendarSyncer::new(service.clone(), api.clone());
+    let llm: Arc<dyn LlmProvider> = Arc::new(DummyLlm);
+    let agent = PersonalAgent::new(service.clone(), llm.clone());
+    let state = AppState {
+        service: service.clone(),
+        agent,
+        llm,
+        messenger: Arc::new(DummyMessenger),
+        google_sync,
+    };
+    let app = build_router(state);
+
+    // 1. Status must report configured_on_server = true and expose public oauth_client_id even without redirect URI
+    let (st, body) = authed_json(&app, Method::GET, "/api/v1/integrations/google/status", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["configured_on_server"], true);
+    assert_eq!(body["oauth_client_id"], "cid");
+
+    // 2. Empty code rejected with 400
+    let (st_empty, _) = authed_json(
+        &app,
+        Method::POST,
+        "/api/v1/integrations/google/exchange-code",
+        Some(json!({ "code": "   " })),
+    )
+    .await;
+    assert_eq!(st_empty, StatusCode::BAD_REQUEST);
+
+    // 3. Valid Android serverAuthCode connects account using empty redirect_uri ("")
+    let (st_ok, connected) = authed_json(
+        &app,
+        Method::POST,
+        "/api/v1/integrations/google/exchange-code",
+        Some(json!({ "code": "android-server-auth-code" })),
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK);
+    assert_eq!(connected["connected"], true);
+    assert_eq!(connected["account_email"], "alice@example.com");
+    assert_eq!(connected["calendars"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        api.state.lock().unwrap().last_exchange_redirect_uri.as_deref(),
+        Some("")
+    );
 }

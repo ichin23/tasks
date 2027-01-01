@@ -140,11 +140,16 @@ Cada container salva sua própria conta Google e preferências no próprio SQLit
 2. Em **OAuth consent screen**:
    - Escolha **External** e preencha nome do app (`Linity`) e seu e-mail.
    - *(Dica importante)* Clique em **Publish App** (modo **Production**, sem precisar submeter para verificação formal) para que o `refresh_token` **não expire a cada 7 dias** (no primeiro login cada pessoa clica em *"Avançado → Ir para Linity"* uma única vez).
-3. Em **Credentials → Create Credentials → OAuth client ID → Web application**, adicione as duas **Authorized redirect URIs**:
-   - Pessoa 1: `https://<seu-notebook>.<sua-tailnet>.ts.net/oauth/google/callback`
-   - Pessoa 2: `https://<seu-notebook>.<sua-tailnet>.ts.net:8443/oauth/google/callback`
-4. Coloque o `GOOGLE_CLIENT_ID` e o `GOOGLE_CLIENT_SECRET` no `.env` e no `.env.p2` (o `GOOGLE_REDIRECT_URI` é derivado automaticamente de `MCP_PUBLIC_BASE_URL` em cada container) e reinicie:
+3. Em **Credentials → Create Credentials → OAuth client ID**, crie **2 clientes no mesmo projeto**:
+   - **Android** (para o botão nativo *"Escolher conta Google"* no app, sem precisar de navegador nem Redirect URI):
+     - Package name: `com.pedro.routine.android`
+     - SHA-1: fingerprint da keystore usada para assinar o APK (`keytool -J-Duser.language=en -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android`).
+   - **Web application** (usada pelo `routine-server` para trocar o código por `refresh_token`):
+     - *(Opcional — só se quiser também o fallback via navegador)* adicione as Redirect URIs:
+       - Pessoa 1: `https://<seu-notebook>.<sua-tailnet>.ts.net/oauth/google/callback`
+       - Pessoa 2: `https://<seu-notebook>.<sua-tailnet>.ts.net:8443/oauth/google/callback`
+4. Coloque o `GOOGLE_CLIENT_ID` e o `GOOGLE_CLIENT_SECRET` da credencial **Web application** no `.env` e no `.env.p2` e reinicie:
    ```bash
    docker compose up -d
    ```
-5. No app Android (**Boas-vindas** ou **Ajustes → Google Agenda**), toque em **Conectar Google Agenda**, escolha quais calendários puxar e se deseja separar projetos em calendários próprios (`Linity · <Projeto>`) ou manter tudo em um único calendário `"Linity"`.
+5. No app Android (**Boas-vindas** ou **Ajustes → Google Agenda**), toque em **Conectar Google Agenda**: abre o seletor nativo de contas Google do Android, você escolhe a conta e pronto — sem navegador! Depois escolha quais calendários puxar e se deseja separar projetos em calendários próprios (`Linity · <Projeto>`) ou manter tudo em um único calendário `"Linity"`.

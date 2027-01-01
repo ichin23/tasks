@@ -48,6 +48,7 @@ data class GoogleCalendarSettings(
 @Serializable
 data class GoogleCalendarStatus(
     @SerialName("configured_on_server") val configuredOnServer: Boolean = false,
+    @SerialName("oauth_client_id") val oauthClientId: String? = null,
     val connected: Boolean = false,
     @SerialName("account_email") val accountEmail: String? = null,
     val settings: GoogleCalendarSettings = GoogleCalendarSettings(),

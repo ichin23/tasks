@@ -14,6 +14,7 @@ pub fn google_calendar_routes() -> Router<AppState> {
     Router::new()
         .route("/status", get(get_google_status))
         .route("/auth-url", post(post_google_auth_url))
+        .route("/exchange-code", post(post_exchange_google_code))
         .route("/settings", patch(patch_google_settings))
         .route("/calendars/refresh", post(post_refresh_google_calendars))
         .route("/sync", post(post_sync_google_now))
@@ -35,6 +36,28 @@ async fn post_google_auth_url(State(state): State<AppState>) -> Result<Json<Valu
         "auth_url": auth_url,
         "redirect_uri": redirect_uri
     })))
+}
+
+#[derive(Debug, Deserialize)]
+struct ExchangeCodeBody {
+    code: String,
+}
+
+async fn post_exchange_google_code(
+    State(state): State<AppState>,
+    Json(body): Json<ExchangeCodeBody>,
+) -> Result<Json<Value>, ApiError> {
+    if body.code.trim().is_empty() {
+        return Err(ApiError::BadRequest(
+            "Código de autorização do Google ausente.".into(),
+        ));
+    }
+    let status = state
+        .google_sync
+        .complete_native_auth_code(&body.code)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(Json(serde_json::to_value(status)?))
 }
 
 async fn patch_google_settings(

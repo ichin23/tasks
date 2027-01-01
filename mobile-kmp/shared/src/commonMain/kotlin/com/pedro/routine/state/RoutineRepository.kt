@@ -1858,6 +1858,92 @@ class RoutineStore(
         }
     }
 
+    fun exchangeGoogleAuthCode(
+        code: String,
+        serverUrlOverride: String? = null,
+        authTokenOverride: String? = null,
+    ) {
+        scope.launch {
+            val tempClient = serverUrlOverride != null && authTokenOverride != null
+            val client = if (tempClient) {
+                RoutineApiClient(
+                    serverUrlOverride.trim().trimEnd('/'),
+                    authTokenOverride.trim(),
+                )
+            } else {
+                apiClient ?: run {
+                    showError("Conecte o servidor primeiro para vincular o Google Agenda.")
+                    return@launch
+                }
+            }
+            _state.update { it.copy(isSyncingGoogleCalendar = true) }
+            try {
+                val connected = client.exchangeGoogleAuthCode(code)
+                _state.update {
+                    it.copy(
+                        googleCalendarStatus = connected,
+                        isSyncingGoogleCalendar = false,
+                        banner = BannerFeedback(
+                            "Google Agenda conectado (${connected.accountEmail ?: "OK"})!",
+                        ),
+                    )
+                }
+                if (!tempClient && _state.value.config.isConfigured) {
+                    refreshAll()
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(
+                        isSyncingGoogleCalendar = false,
+                        banner = BannerFeedback(
+                            "Falha ao conectar Google Agenda: ${t.message}",
+                            isError = true,
+                        ),
+                    )
+                }
+            } finally {
+                if (tempClient) client.close()
+            }
+        }
+    }
+
+    fun resolveGoogleOAuthClientId(
+        serverUrlOverride: String? = null,
+        authTokenOverride: String? = null,
+        onResolved: (String?) -> Unit,
+    ) {
+        val cached = _state.value.googleCalendarStatus?.oauthClientId?.takeIf { it.isNotBlank() }
+        if (cached != null && serverUrlOverride == null) {
+            onResolved(cached)
+            return
+        }
+        scope.launch {
+            val tempClient = serverUrlOverride != null && authTokenOverride != null
+            val client = if (tempClient) {
+                RoutineApiClient(
+                    serverUrlOverride.trim().trimEnd('/'),
+                    authTokenOverride.trim(),
+                )
+            } else {
+                apiClient ?: run {
+                    showError("Conecte o servidor primeiro para vincular o Google Agenda.")
+                    onResolved(null)
+                    return@launch
+                }
+            }
+            try {
+                val status = client.googleCalendarStatus()
+                _state.update { it.copy(googleCalendarStatus = status) }
+                onResolved(status.oauthClientId?.takeIf { it.isNotBlank() })
+            } catch (t: Throwable) {
+                showError("Não foi possível consultar Google Agenda no servidor: ${t.message}")
+                onResolved(null)
+            } finally {
+                if (tempClient) client.close()
+            }
+        }
+    }
+
     fun updateGoogleCalendarSettings(
         req: UpdateGoogleCalendarSettingsRequest,
         syncAfter: Boolean = false,

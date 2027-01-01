@@ -127,6 +127,13 @@ fun RoutineApp(
     openHydrationRequestId: Int = 0,
     googleOAuthReturnId: Int = 0,
     onOpenExternalUrl: (String) -> Unit = {},
+    onRequestNativeGoogleSignIn: (
+        (
+            serverClientId: String,
+            onAuthCode: (String) -> Unit,
+            onFallbackWeb: () -> Unit,
+        ) -> Unit
+    )? = null,
     localNotificationUiState: LocalNotificationUiState? = null,
     onToggleLocalNotifications: (Boolean) -> Unit = {},
     onUpdateLocalNotificationPrefs: ((LocalNotificationPrefs) -> LocalNotificationPrefs) -> Unit = {},
@@ -543,7 +550,24 @@ fun RoutineApp(
                             showOnboarding = true
                         },
                         onConnectGoogleCalendar = {
-                            store.requestGoogleAuthUrl { authUrl -> onOpenExternalUrl(authUrl) }
+                            val startWeb = {
+                                store.requestGoogleAuthUrl { authUrl -> onOpenExternalUrl(authUrl) }
+                            }
+                            if (onRequestNativeGoogleSignIn != null) {
+                                store.resolveGoogleOAuthClientId { clientId ->
+                                    if (clientId != null) {
+                                        onRequestNativeGoogleSignIn(
+                                            clientId,
+                                            { code -> store.exchangeGoogleAuthCode(code) },
+                                            startWeb,
+                                        )
+                                    } else {
+                                        startWeb()
+                                    }
+                                }
+                            } else {
+                                startWeb()
+                            }
                         },
                         onRefreshGoogleCalendars = { store.refreshGoogleCalendars() },
                         onSyncGoogleCalendar = { store.syncGoogleCalendarNow() },
@@ -667,8 +691,25 @@ fun RoutineApp(
                         store.refreshGoogleCalendarStatus(url, tok)
                     },
                     onConnectGoogleCalendar = { url, tok ->
-                        store.requestGoogleAuthUrl(url, tok) { authUrl ->
-                            onOpenExternalUrl(authUrl)
+                        val startWeb = {
+                            store.requestGoogleAuthUrl(url, tok) { authUrl ->
+                                onOpenExternalUrl(authUrl)
+                            }
+                        }
+                        if (onRequestNativeGoogleSignIn != null) {
+                            store.resolveGoogleOAuthClientId(url, tok) { clientId ->
+                                if (clientId != null) {
+                                    onRequestNativeGoogleSignIn(
+                                        clientId,
+                                        { code -> store.exchangeGoogleAuthCode(code, url, tok) },
+                                        startWeb,
+                                    )
+                                } else {
+                                    startWeb()
+                                }
+                            }
+                        } else {
+                            startWeb()
                         }
                     },
                     onSaveGooglePreferences = { url, tok, req, syncAfter ->

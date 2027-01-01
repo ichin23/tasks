@@ -583,6 +583,15 @@ class RoutineApiClient(
         return decodeOrThrow(resp)
     }
 
+    suspend fun exchangeGoogleAuthCode(code: String): GoogleCalendarStatus {
+        val resp = client.post("$normalizedBaseUrl/api/v1/integrations/google/exchange-code") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(ExchangeGoogleCodeBody(code = code))
+        }
+        return decodeOrThrow(resp)
+    }
+
     suspend fun updateGoogleCalendarSettings(
         req: UpdateGoogleCalendarSettingsRequest,
     ): GoogleCalendarStatus {
@@ -788,5 +797,10 @@ class RoutineApiClient(
     private data class FinishSessionBody(
         val abandon: Boolean = false,
         val notes: String = "",
+    )
+
+    @Serializable
+    private data class ExchangeGoogleCodeBody(
+        val code: String,
     )
 }

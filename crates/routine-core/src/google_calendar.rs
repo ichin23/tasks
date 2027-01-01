@@ -107,6 +107,8 @@ impl GoogleCalendarSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoogleCalendarStatus {
     pub configured_on_server: bool,
+    #[serde(default)]
+    pub oauth_client_id: Option<String>,
     pub connected: bool,
     pub account_email: Option<String>,
     pub settings: GoogleCalendarSettings,

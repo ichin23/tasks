@@ -24,6 +24,7 @@ class GoogleCalendarModelsTest {
         val raw = """
             {
               "configured_on_server": true,
+              "oauth_client_id": "123456.apps.googleusercontent.com",
               "connected": true,
               "account_email": "alice@example.com",
               "settings": {
@@ -83,6 +84,7 @@ class GoogleCalendarModelsTest {
 
         val status = RoutineJson.decodeFromString<GoogleCalendarStatus>(raw)
         assertTrue(status.configuredOnServer)
+        assertEquals("123456.apps.googleusercontent.com", status.oauthClientId)
         assertTrue(status.connected)
         assertEquals("alice@example.com", status.accountEmail)
         assertEquals(GooglePushMode.PER_PROJECT, status.settings.pushMode)

@@ -14,7 +14,13 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Scope
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,6 +61,42 @@ class MainActivity : ComponentActivity() {
     private var isSyncingNotifications by mutableStateOf(false)
     private var pendingEnableNotifications = false
     private var lastConfiguredServerUrl: String? = null
+    private var pendingGoogleAuthCodeCallback: ((String) -> Unit)? = null
+    private var pendingGoogleAuthWebFallback: (() -> Unit)? = null
+
+    private val googleAuthLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { activityResult ->
+        val onCode = pendingGoogleAuthCodeCallback
+        val onFallback = pendingGoogleAuthWebFallback
+        pendingGoogleAuthCodeCallback = null
+        pendingGoogleAuthWebFallback = null
+
+        if (activityResult.resultCode != RESULT_OK) {
+            return@registerForActivityResult
+        }
+        try {
+            val authResult = Identity.getAuthorizationClient(this)
+                .getAuthorizationResultFromIntent(activityResult.data)
+            val code = authResult.serverAuthCode
+            if (!code.isNullOrBlank()) {
+                onCode?.invoke(code)
+            } else {
+                store.showError("O Google não retornou um código de autorização. Tente novamente.")
+            }
+        } catch (e: ApiException) {
+            if (e.statusCode == CommonStatusCodes.CANCELED) return@registerForActivityResult
+            if (e.statusCode == CommonStatusCodes.DEVELOPER_ERROR) {
+                store.showError(
+                    "Erro de configuração OAuth Android (SHA-1 ou pacote não cadastrado no Google Cloud).",
+                )
+            } else {
+                onFallback?.invoke() ?: store.showError("Falha ao autorizar conta Google (${e.statusCode}).")
+            }
+        } catch (t: Throwable) {
+            store.showError("Falha ao autorizar conta Google: ${t.message ?: "erro desconhecido"}")
+        }
+    }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -231,6 +273,9 @@ class MainActivity : ComponentActivity() {
                         store.showError("Nenhum navegador encontrado para abrir o login do Google.")
                     }
                 },
+                onRequestNativeGoogleSignIn = { serverClientId, onAuthCode, onFallbackWeb ->
+                    launchNativeGoogleAuthorization(serverClientId, onAuthCode, onFallbackWeb)
+                },
                 localNotificationUiState = localNotifUiState,
                 onToggleLocalNotifications = { enable ->
                     if (enable) {
@@ -363,6 +408,60 @@ class MainActivity : ComponentActivity() {
                 LocalNotificationScheduler.syncNow(applicationContext)
             }
         }
+    }
+
+    private fun launchNativeGoogleAuthorization(
+        serverClientId: String,
+        onAuthCode: (String) -> Unit,
+        onFallbackWeb: () -> Unit,
+    ) {
+        val request = AuthorizationRequest.Builder()
+            .setRequestedScopes(
+                listOf(
+                    Scope("https://www.googleapis.com/auth/calendar"),
+                    Scope("openid"),
+                    Scope("email"),
+                ),
+            )
+            .requestOfflineAccess(serverClientId, /* forceCodeForRefreshToken = */ true)
+            .build()
+
+        Identity.getAuthorizationClient(this)
+            .authorize(request)
+            .addOnSuccessListener { result ->
+                if (result.hasResolution()) {
+                    val pendingIntent = result.pendingIntent
+                    if (pendingIntent != null) {
+                        pendingGoogleAuthCodeCallback = onAuthCode
+                        pendingGoogleAuthWebFallback = onFallbackWeb
+                        googleAuthLauncher.launch(
+                            IntentSenderRequest.Builder(pendingIntent.intentSender).build(),
+                        )
+                    } else {
+                        onFallbackWeb()
+                    }
+                } else {
+                    val code = result.serverAuthCode
+                    if (!code.isNullOrBlank()) {
+                        onAuthCode(code)
+                    } else {
+                        onFallbackWeb()
+                    }
+                }
+            }
+            .addOnFailureListener { err ->
+                val apiEx = err as? ApiException
+                if (apiEx?.statusCode == CommonStatusCodes.CANCELED) {
+                    return@addOnFailureListener
+                }
+                if (apiEx?.statusCode == CommonStatusCodes.DEVELOPER_ERROR) {
+                    store.showError(
+                        "Erro OAuth Android (código 10): confirme o cliente Android com pacote com.pedro.routine.android e SHA-1 no mesmo projeto do Google Cloud.",
+                    )
+                } else {
+                    onFallbackWeb()
+                }
+            }
     }
 
     private fun openAppNotificationSettings() {
