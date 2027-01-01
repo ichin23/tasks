@@ -47,12 +47,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -369,7 +371,7 @@ fun HydrationTodayCard(
  * Full Hydration experience screen with an expressive living water vessel, pour ripples,
  * rising bubbles, 7-day spring rhythm chart, intake log, and reminder configuration.
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun HydrationScreen(
     status: HydrationStatus?,
@@ -387,13 +389,18 @@ fun HydrationScreen(
 
     var showSettings by remember { mutableStateOf(false) }
 
-    LazyColumn(
+    PullToRefreshBox(
+        isRefreshing = isLoading,
+        onRefresh = onRefresh,
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 120.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
         // 1. Header
         item(key = "hydration_header") {
             Row(
@@ -432,20 +439,12 @@ fun HydrationScreen(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TactileCircleIconButton(
-                        icon = RoutineIcons.settings(filled = showSettings),
-                        contentDescription = "Configurar lembretes de água",
-                        onClick = { showSettings = !showSettings },
-                        tint = if (showSettings) cs.primary else cs.onSurfaceVariant,
-                    )
-                    TactileCircleIconButton(
-                        icon = RoutineIcons.Refresh,
-                        contentDescription = "Atualizar hidratação",
-                        onClick = onRefresh,
-                        tint = if (isLoading) cs.primary else cs.onSurfaceVariant,
-                    )
-                }
+                TactileCircleIconButton(
+                    icon = RoutineIcons.settings(filled = showSettings),
+                    contentDescription = "Configurar lembretes de água",
+                    onClick = { showSettings = !showSettings },
+                    tint = if (showSettings) cs.primary else cs.onSurfaceVariant,
+                )
             }
         }
 
@@ -538,6 +537,7 @@ fun HydrationScreen(
                 )
             }
         }
+    }
     }
 }
 

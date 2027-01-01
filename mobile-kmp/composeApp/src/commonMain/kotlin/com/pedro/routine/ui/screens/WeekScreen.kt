@@ -28,9 +28,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,10 +86,12 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WeekScreen(
     state: RoutineUiState,
     onOpenDrawer: () -> Unit,
+    onRefresh: () -> Unit = {},
     onShiftWeek: (Int) -> Unit,
     onResetWeek: () -> Unit,
     onSelectDate: (LocalDate) -> Unit,
@@ -342,55 +346,67 @@ fun WeekScreen(
             }
         }
 
-        // Day Body: Visual Hour-Grid or Compact List
-        if (dayBlocks.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp)
-                    .tactileCard(RoundedCornerShape(RoutineRadius.BentoCard))
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
+        // Day Body: Visual Hour-Grid or Compact List wrapped in Pull-to-Refresh
+        PullToRefreshBox(
+            isRefreshing = state.isLoading,
+            onRefresh = onRefresh,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
+            if (dayBlocks.isEmpty()) {
                 Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
                 ) {
-                    Text(
-                        text = "Nenhum bloco agendado",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = cs.onSurface,
-                    )
-                    Text(
-                        text = "Use o botão + para encaixar uma tarefa ou pedir ao agente para planejar este dia.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp)
+                            .tactileCard(RoundedCornerShape(RoutineRadius.BentoCard))
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Nenhum bloco agendado",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = cs.onSurface,
+                            )
+                            Text(
+                                text = "Use o botão + para encaixar uma tarefa ou pedir ao agente para planejar este dia.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
-            }
-        } else if (viewMode == 0) {
-            VisualHourGrid(
-                dayBlocks = dayBlocks,
-                isToday = selectedDate == today,
-                onBlockClick = { inspectingBlock = it },
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 120.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items(dayBlocks, key = { "week_list_${it.id}" }) { block ->
-                    val linkedTask = block.refId?.let { tasksById[it] }
-                    val linkedProject = linkedTask?.projectId?.let { projectsById[it] }
-                    TactileScheduleCard(
-                        block = block,
-                        isCurrent = false,
-                        projectLabel = linkedProject?.name,
-                        onClick = { inspectingBlock = block },
-                        onToggleDone = { onCompleteBlockSession(block, block.durationMinutes(), null) },
-                    )
+            } else if (viewMode == 0) {
+                VisualHourGrid(
+                    dayBlocks = dayBlocks,
+                    isToday = selectedDate == today,
+                    onBlockClick = { inspectingBlock = it },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 120.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(dayBlocks, key = { "week_list_${it.id}" }) { block ->
+                        val linkedTask = block.refId?.let { tasksById[it] }
+                        val linkedProject = linkedTask?.projectId?.let { projectsById[it] }
+                        TactileScheduleCard(
+                            block = block,
+                            isCurrent = false,
+                            projectLabel = linkedProject?.name,
+                            onClick = { inspectingBlock = block },
+                            onToggleDone = { onCompleteBlockSession(block, block.durationMinutes(), null) },
+                        )
+                    }
                 }
             }
         }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -136,6 +137,7 @@ fun RoutineApp(
     var showSettings by remember { mutableStateOf(false) }
     var showOnboarding by remember { mutableStateOf(false) }
     var showQuickAdd by remember { mutableStateOf(false) }
+    var showUndoConfirmDialog by remember { mutableStateOf(false) }
     var activeFocusSnapshot by remember { mutableStateOf<TimeBlock?>(null) }
     var plansInitialTab by remember { mutableIntStateOf(0) }
     var focusedProjectId by remember { mutableStateOf<String?>(null) }
@@ -259,7 +261,7 @@ fun RoutineApp(
                                 state = state,
                                 onOpenDrawer = { drawerOpen = true },
                                 onRefresh = { store.refreshAll() },
-                                onUndo = { store.undoLastChange() },
+                                onUndo = { showUndoConfirmDialog = true },
                                 onReschedule = { store.rescheduleNow() },
                                 onCompleteBlockSession = { block, mins, wholeTask ->
                                     store.completeBlockSession(block, mins, wholeTask)
@@ -307,6 +309,7 @@ fun RoutineApp(
                             AppDestination.WEEK -> WeekScreen(
                                 state = state,
                                 onOpenDrawer = { drawerOpen = true },
+                                onRefresh = { store.refreshAll() },
                                 onShiftWeek = { store.shiftWeek(it) },
                                 onResetWeek = { store.resetToCurrentWeek() },
                                 onSelectDate = { store.selectDate(it) },
@@ -445,7 +448,7 @@ fun RoutineApp(
                                         status = state.hydration,
                                         isLoading = state.isLoading,
                                         onOpenDrawer = { drawerOpen = true },
-                                        onRefresh = { store.refreshHydration() },
+                                        onRefresh = { store.refreshHydration(showLoading = true) },
                                         onLogWater = { ml -> store.logWater(ml) },
                                         onDeleteLog = { id -> store.deleteWaterLog(id) },
                                         onUpdateSettings = { req -> store.updateHydrationSettings(req) },
@@ -474,7 +477,7 @@ fun RoutineApp(
                                         onPrefillConsumed = { chatPrefill = null },
                                         onOpenDrawer = { drawerOpen = true },
                                         onSendMessage = { store.sendChat(it) },
-                                        onUndo = { store.undoLastChange() },
+                                        onUndo = { showUndoConfirmDialog = true },
                                         onReschedule = { store.rescheduleNow() },
                                         onPickPdf = { onRequestPdfPick(PdfPickTarget.TIMETABLE, null) },
                                     )
@@ -627,10 +630,7 @@ fun RoutineApp(
                 state.banner?.let { banner ->
                     FeedbackBannerBar(
                         banner = banner,
-                        onUndo = {
-                            store.undoLastChange()
-                            store.dismissBanner()
-                        },
+                        onUndo = { showUndoConfirmDialog = true },
                         onDismiss = { store.dismissBanner() },
                     )
                 }
@@ -701,6 +701,42 @@ fun RoutineApp(
                     onPickPdf = { onRequestPdfPick(PdfPickTarget.TIMETABLE, null) },
                     onStartFocus = { block -> handleStartFocusBlock(block) },
                     onOpenSettings = { showSettings = true },
+                )
+            }
+
+            if (showUndoConfirmDialog) {
+                val latestSummary = state.overview?.recentChangesets
+                    ?.firstOrNull { !it.reverted }
+                    ?.summaryPt
+                    ?.takeIf { it.isNotBlank() }
+                AlertDialog(
+                    onDismissRequest = { showUndoConfirmDialog = false },
+                    title = { Text("Desfazer última alteração?") },
+                    text = {
+                        Text(
+                            if (latestSummary != null) {
+                                "Isso vai reverter a última alteração na agenda:\n\"$latestSummary\""
+                            } else {
+                                "Tem certeza que deseja desfazer a última alteração na sua agenda?"
+                            },
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                showUndoConfirmDialog = false
+                                store.undoLastChange()
+                                store.dismissBanner()
+                            },
+                        ) {
+                            Text("Desfazer", color = MaterialTheme.colorScheme.error)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showUndoConfirmDialog = false }) {
+                            Text("Cancelar")
+                        }
+                    },
                 )
             }
         }

@@ -21,10 +21,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +85,7 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TodayScreen(
     state: RoutineUiState,
@@ -169,13 +172,18 @@ fun TodayScreen(
 
     var inspectingBlock by remember { mutableStateOf<TimeBlock?>(null) }
 
-    LazyColumn(
+    PullToRefreshBox(
+        isRefreshing = state.isLoading,
+        onRefresh = onRefresh,
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 120.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
         // 1. Contextual Greeting + Live Status + Header Controls
         item(key = "header") {
             Row(
@@ -220,7 +228,7 @@ fun TodayScreen(
                             val statusText = when (state.connectionStatus) {
                                 ConnectionStatus.ONLINE -> formatDatePt(today)
                                 ConnectionStatus.CONNECTING -> "Sincronizando..."
-                                ConnectionStatus.OFFLINE -> "Offline · toque para atualizar"
+                                ConnectionStatus.OFFLINE -> "Offline · puxe para atualizar"
                                 ConnectionStatus.UNCONFIGURED -> "Servidor não configurado"
                             }
                             Text(
@@ -234,20 +242,12 @@ fun TodayScreen(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (canUndo) {
-                        TactileCircleIconButton(
-                            icon = RoutineIcons.Undo,
-                            contentDescription = "Desfazer última alteração",
-                            onClick = onUndo,
-                            tint = cs.onSurfaceVariant,
-                        )
-                    }
+                if (canUndo) {
                     TactileCircleIconButton(
-                        icon = RoutineIcons.Refresh,
-                        contentDescription = "Atualizar agenda",
-                        onClick = onRefresh,
-                        tint = if (state.isLoading) cs.primary else cs.onSurfaceVariant,
+                        icon = RoutineIcons.Undo,
+                        contentDescription = "Desfazer última alteração",
+                        onClick = onUndo,
+                        tint = cs.onSurfaceVariant,
                     )
                 }
             }
@@ -926,6 +926,7 @@ fun TodayScreen(
                 )
             }
         }
+    }
     }
 
     val readOnlyGoogleBlockIds = remember(state.googleCalendarStatus?.readOnlyBlockIds) {

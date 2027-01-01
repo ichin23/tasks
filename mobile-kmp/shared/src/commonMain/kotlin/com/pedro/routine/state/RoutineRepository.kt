@@ -1673,11 +1673,25 @@ class RoutineStore(
         }
     }
 
-    fun refreshHydration() {
+    fun refreshHydration(showLoading: Boolean = false) {
         val client = apiClient ?: return
         scope.launch {
-            runCatching { client.hydrationStatus() }
-                .onSuccess { status -> _state.update { it.copy(hydration = status) } }
+            if (showLoading) {
+                _state.update { it.copy(isLoading = true) }
+            }
+            try {
+                val status = client.hydrationStatus()
+                _state.update {
+                    it.copy(
+                        hydration = status,
+                        isLoading = if (showLoading) false else it.isLoading,
+                    )
+                }
+            } catch (_: Throwable) {
+                if (showLoading) {
+                    _state.update { it.copy(isLoading = false) }
+                }
+            }
         }
     }
 
