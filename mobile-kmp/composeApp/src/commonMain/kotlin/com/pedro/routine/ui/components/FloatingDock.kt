@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -49,6 +50,7 @@ fun FloatingDockBar(
     pendingProposalCount: Int,
     onSelect: (DockDestination) -> Unit,
     onQuickAdd: () -> Unit,
+    agentEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -87,10 +89,12 @@ fun FloatingDockBar(
                     DockDestination.AGENT -> RoutineIcons.agent(filled = isSelected)
                 }
 
+                val muted = dest == DockDestination.AGENT && !agentEnabled
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        .alpha(if (muted && !isSelected) 0.55f else 1f)
                         .clip(CircleShape)
                         .background(pillBg, CircleShape)
                         .clickable(

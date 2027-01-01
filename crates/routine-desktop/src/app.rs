@@ -8,6 +8,7 @@ use routine_core::api::{
     ChatMessageDto, ChatResponse, CourseWithBudget, CreateProjectRequest, CreateTaskRequest,
     ScheduleOverview, SseEvent, UpsertHabitRequest,
 };
+use routine_core::settings::AppSettings;
 use routine_core::{
     BlockKind, BlockStatus, ClassSkipCandidate, Course, CourseSession, ParsedCourseEntry,
     ParsedCourseSession, ParsedTimetable, PendingProposal, Priority, Project, ProjectStatus,
@@ -97,6 +98,7 @@ pub struct RoutineApp {
     pub section: NavSection,
     pub connection: ConnectionState,
     pub overview: Option<ScheduleOverview>,
+    pub app_settings: AppSettings,
     pub chat_messages: Vec<ChatMessageDto>,
     pub chat_input: String,
     pub chat_busy: bool,
@@ -143,6 +145,7 @@ pub enum Message {
 
     // Async API responses
     OverviewLoaded(Result<ScheduleOverview, String>),
+    SettingsLoaded(Result<AppSettings, String>),
     ChatHistoryLoaded(Result<Vec<ChatMessageDto>, String>),
     ChatReplied(Result<ChatResponse, String>),
     ActionFinished(Result<String, String>),
@@ -266,6 +269,7 @@ impl RoutineApp {
             section: start_section,
             connection,
             overview,
+            app_settings: AppSettings::default(),
             chat_messages,
             chat_input: String::new(),
             chat_busy: false,
@@ -286,6 +290,7 @@ impl RoutineApp {
         } else {
             Task::batch([
                 fetch_overview_task(client.clone()),
+                fetch_settings_task(client.clone()),
                 fetch_history_task(client),
             ])
         };
@@ -366,8 +371,15 @@ impl RoutineApp {
                 self.busy = true;
                 Task::batch([
                     fetch_overview_task(self.client.clone()),
+                    fetch_settings_task(self.client.clone()),
                     fetch_history_task(self.client.clone()),
                 ])
+            }
+            Message::SettingsLoaded(res) => {
+                if let Ok(settings) = res {
+                    self.app_settings = settings;
+                }
+                Task::none()
             }
             Message::OverviewLoaded(res) => {
                 self.busy = false;
@@ -626,17 +638,22 @@ impl RoutineApp {
             Message::UpdateProjectPriority(id, prio) => {
                 self.busy = true;
                 let client = self.client.clone();
+                let auto_reschedule = self.app_settings.auto_reschedule_enabled;
                 Task::perform(
                     async move {
                         client
                             .update_project_priority(id, prio)
                             .await
                             .map_err(|e| e.to_string())?;
-                        let _ = client.reschedule(14).await;
-                        Ok(format!(
-                            "Prioridade alterada para {} e agenda recalculada.",
-                            prio.label_pt()
-                        ))
+                        if auto_reschedule {
+                            let _ = client.reschedule(14).await;
+                            Ok(format!(
+                                "Prioridade alterada para {} e agenda recalculada.",
+                                prio.label_pt()
+                            ))
+                        } else {
+                            Ok(format!("Prioridade alterada para {}.", prio.label_pt()))
+                        }
                     },
                     Message::ActionFinished,
                 )
@@ -691,14 +708,19 @@ impl RoutineApp {
                 self.task_form = TaskForm::default();
                 self.busy = true;
                 let client = self.client.clone();
+                let auto_reschedule = self.app_settings.auto_reschedule_enabled;
                 Task::perform(
                     async move {
                         client
                             .create_task(req)
                             .await
                             .map_err(|e| e.to_string())?;
-                        let _ = client.reschedule(14).await;
-                        Ok(format!("Tarefa '{title}' adicionada e encaixada."))
+                        if auto_reschedule {
+                            let _ = client.reschedule(14).await;
+                            Ok(format!("Tarefa '{title}' adicionada e encaixada."))
+                        } else {
+                            Ok(format!("Tarefa '{title}' adicionada."))
+                        }
                     },
                     Message::ActionFinished,
                 )
@@ -794,14 +816,19 @@ impl RoutineApp {
                 self.habit_form = HabitForm::default();
                 self.busy = true;
                 let client = self.client.clone();
+                let auto_reschedule = self.app_settings.auto_reschedule_enabled;
                 Task::perform(
                     async move {
                         client
                             .upsert_habit(req)
                             .await
                             .map_err(|e| e.to_string())?;
-                        let _ = client.reschedule(14).await;
-                        Ok(format!("Hábito '{name}' salvo e encaixado."))
+                        if auto_reschedule {
+                            let _ = client.reschedule(14).await;
+                            Ok(format!("Hábito '{name}' salvo e encaixado."))
+                        } else {
+                            Ok(format!("Hábito '{name}' salvo."))
+                        }
                     },
                     Message::ActionFinished,
                 )
@@ -1013,6 +1040,7 @@ impl RoutineApp {
                 self.connection = ConnectionState::Connecting;
                 Task::batch([
                     fetch_overview_task(self.client.clone()),
+                    fetch_settings_task(self.client.clone()),
                     fetch_history_task(self.client.clone()),
                 ])
             }
@@ -1089,6 +1117,30 @@ impl RoutineApp {
                             if self.config.notifications_enabled {
                                 send_desktop_notification("Routine — Lembrete", &body);
                             }
+                        }
+                        SseEvent::HydrationUpdated {
+                            today_total_ml,
+                            daily_goal_ml,
+                            goal_reached,
+                        } => {
+                            let msg = if *goal_reached {
+                                format!("💧 Meta de água batida: {today_total_ml} / {daily_goal_ml} ml!")
+                            } else {
+                                format!("💧 Hidratação: {today_total_ml} / {daily_goal_ml} ml")
+                            };
+                            self.status_banner = Some((msg, false));
+                        }
+                        SseEvent::SettingsUpdated { settings } => {
+                            self.app_settings = settings.clone();
+                            let mode = if settings.auto_reschedule_enabled {
+                                "ativada"
+                            } else {
+                                "desativada"
+                            };
+                            self.status_banner = Some((
+                                format!("Preferências sincronizadas (auto-reorganização {mode})."),
+                                false,
+                            ));
                         }
                     }
                     Task::batch([
@@ -1557,6 +1609,13 @@ fn fetch_overview_task(client: RoutineClient) -> Task<Message> {
     )
 }
 
+fn fetch_settings_task(client: RoutineClient) -> Task<Message> {
+    Task::perform(
+        async move { client.app_settings().await.map_err(|e| e.to_string()) },
+        Message::SettingsLoaded,
+    )
+}
+
 fn fetch_history_task(client: RoutineClient) -> Task<Message> {
     Task::perform(
         async move { client.chat_history(60).await.map_err(|e| e.to_string()) },
@@ -1912,6 +1971,7 @@ mod tests {
             section: NavSection::Today,
             connection: ConnectionState::Connecting,
             overview: None,
+            app_settings: AppSettings::default(),
             chat_messages: Vec::new(),
             chat_input: String::new(),
             chat_busy: false,
@@ -1966,6 +2026,15 @@ mod tests {
             app.status_banner,
             Some(("Semana atualizada pelo WhatsApp".to_string(), false))
         );
+
+        let mut updated = AppSettings::default();
+        updated.auto_reschedule_enabled = false;
+        let _ = app.update(Message::SseReceived(SseStreamMessage::Event(
+            SseEvent::SettingsUpdated {
+                settings: updated.clone(),
+            },
+        )));
+        assert!(!app.app_settings.auto_reschedule_enabled);
     }
 
     #[test]

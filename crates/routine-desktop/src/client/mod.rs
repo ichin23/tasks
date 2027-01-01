@@ -5,6 +5,7 @@ use routine_core::api::{
     ChatMessageDto, ChatRequest, ChatResponse, CreateProjectRequest, CreateTaskRequest,
     ScheduleOverview, SseEvent, UpsertHabitRequest,
 };
+use routine_core::settings::AppSettings;
 use routine_core::{
     BlockStatus, ParsedTimetable, PendingProposal, Priority, Project, RecurringHabit, Task,
 };
@@ -77,6 +78,18 @@ impl RoutineClient {
             .send()
             .await
             .context("falha ao buscar agenda do servidor")?;
+        parse_json(resp).await
+    }
+
+    pub async fn app_settings(&self) -> Result<AppSettings> {
+        let url = format!("{}/api/v1/settings", self.base_url);
+        let resp = self
+            .http
+            .get(&url)
+            .header("authorization", self.auth_header())
+            .send()
+            .await
+            .context("falha ao buscar configurações do servidor")?;
         parse_json(resp).await
     }
 

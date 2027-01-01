@@ -100,12 +100,15 @@ fun TodayScreen(
     onOpenPlansTab: (Int) -> Unit,
     onOpenWorkouts: () -> Unit = {},
     onOpenLists: () -> Unit = {},
+    onOpenHydration: () -> Unit = {},
+    onLogWater: (Int) -> Unit = {},
     onAskMediaRecommendation: (String) -> Unit = {},
     onStartWorkoutTemplate: (String) -> Unit = {},
     onResumeWorkoutSession: (String) -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalRoutineColors.current
+    val modules = state.effectiveModules
     val now = rememberMinuteTickInstant()
     val localNow = now.toLocalDateTime(TimeZone.currentSystemDefault())
     val today = todayLocal()
@@ -290,48 +293,50 @@ fun TodayScreen(
         }
 
         // 4. Active Workout Resume Banner (top priority when a gym session is minimized)
-        state.workoutDashboard?.activeSession?.let { activeSession ->
-            item(key = "active_workout_resume") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .tactileCard(
-                            shape = RoundedCornerShape(RoutineRadius.BentoCard),
-                            backgroundColor = cs.primaryContainer,
-                        )
-                        .clickable { onResumeWorkoutSession(activeSession.session.id) }
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Icon(
-                        imageVector = RoutineIcons.Dumbbell,
-                        contentDescription = null,
-                        tint = cs.onPrimaryContainer,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Treino em andamento · Bloco ${(activeSession.session.completedBlocks + 1).coerceAtMost(activeSession.session.totalBlocks.coerceAtLeast(1))}/${activeSession.session.totalBlocks}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = cs.onPrimaryContainer,
-                        )
-                        Text(
-                            text = activeSession.session.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = cs.onPrimaryContainer,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    ExpressiveActionButton(
-                        onClick = { onResumeWorkoutSession(activeSession.session.id) },
-                        containerColor = cs.primary,
-                        contentColor = cs.onPrimary,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        if (modules.workouts) {
+            state.workoutDashboard?.activeSession?.let { activeSession ->
+                item(key = "active_workout_resume") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tactileCard(
+                                shape = RoundedCornerShape(RoutineRadius.BentoCard),
+                                backgroundColor = cs.primaryContainer,
+                            )
+                            .clickable { onResumeWorkoutSession(activeSession.session.id) }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("Retomar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Icon(
+                            imageVector = RoutineIcons.Dumbbell,
+                            contentDescription = null,
+                            tint = cs.onPrimaryContainer,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Treino em andamento · Bloco ${(activeSession.session.completedBlocks + 1).coerceAtMost(activeSession.session.totalBlocks.coerceAtLeast(1))}/${activeSession.session.totalBlocks}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = cs.onPrimaryContainer,
+                            )
+                            Text(
+                                text = activeSession.session.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = cs.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        ExpressiveActionButton(
+                            onClick = { onResumeWorkoutSession(activeSession.session.id) },
+                            containerColor = cs.primary,
+                            contentColor = cs.onPrimary,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text("Retomar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -385,7 +390,7 @@ fun TodayScreen(
         // 4c. Próximo Treino Bento Card (zero-friction 1-tap start anytime)
         val workoutDash = state.workoutDashboard
         val nextWorkout = workoutDash?.nextWorkout
-        if (workoutDash?.activeSession == null && workoutDash?.activeProgram != null && nextWorkout != null) {
+        if (modules.workouts && workoutDash?.activeSession == null && workoutDash?.activeProgram != null && nextWorkout != null) {
             item(key = "next_workout_card") {
                 val c = workoutDash.consistency
                 Row(
@@ -453,7 +458,7 @@ fun TodayScreen(
         }
 
         // 4d. Listas (Ler / Ouvir / Assistir) Reference Bento Card
-        if (state.overview != null || state.mediaItems.isNotEmpty()) {
+        if (modules.lists && (state.overview != null || state.mediaItems.isNotEmpty())) {
             item(key = "media_lists_card") {
                 val mediaSummary = remember(state.mediaItems, state.mediaCounts) {
                     buildMediaHomeHighlight(state.mediaItems, state.mediaCounts)
@@ -511,28 +516,30 @@ fun TodayScreen(
                             }
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(cs.primaryContainer)
-                                .clickable { onAskMediaRecommendation(DEFAULT_MEDIA_RECOMMENDATION_PROMPT) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        if (modules.agent) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(cs.primaryContainer)
+                                    .clickable { onAskMediaRecommendation(DEFAULT_MEDIA_RECOMMENDATION_PROMPT) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
-                                Icon(
-                                    imageVector = RoutineIcons.agent(filled = true),
-                                    contentDescription = null,
-                                    tint = cs.onPrimaryContainer,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                                Text(
-                                    text = "Indicar",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = cs.onPrimaryContainer,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = RoutineIcons.agent(filled = true),
+                                        contentDescription = null,
+                                        tint = cs.onPrimaryContainer,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = "Indicar",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = cs.onPrimaryContainer,
+                                    )
+                                }
                             }
                         }
                     }
@@ -639,6 +646,17 @@ fun TodayScreen(
             }
         }
 
+        // 4.5. Interactive Expressive Hydration Card (1-tap water logging + live wave fill)
+        if (modules.hydration && state.hydration != null) {
+            item(key = "hydration_today_card") {
+                HydrationTodayCard(
+                    status = state.hydration!!,
+                    onLogWater = onLogWater,
+                    onOpenHydration = onOpenHydration,
+                )
+            }
+        }
+
         // 5. 2-Column Bento Metrics Row
         if (state.overview != null) {
             item(key = "bento_metrics") {
@@ -685,78 +703,83 @@ fun TodayScreen(
                         )
                     }
 
-                    // Right Bento Tile: Top Habit or Course Safety or Active Tasks
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .tactileCard(RoundedCornerShape(RoutineRadius.BentoCard))
-                            .clickable {
-                                when {
-                                    primaryHabitProgress != null -> onOpenPlansTab(1)
-                                    tightestCourse != null -> onOpenPlansTab(2)
-                                    else -> onOpenPlansTab(0)
+                    // Right Bento Tile: Top Habit or Course Safety or Active Tasks (only for enabled modules)
+                    val activeHabitTile = if (modules.habits) primaryHabitProgress else null
+                    val activeCourseTile = if (modules.courses) tightestCourse else null
+                    val showRightBentoTile = activeHabitTile != null || activeCourseTile != null || modules.projects
+                    if (showRightBentoTile) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .tactileCard(RoundedCornerShape(RoutineRadius.BentoCard))
+                                .clickable {
+                                    when {
+                                        activeHabitTile != null -> onOpenPlansTab(1)
+                                        activeCourseTile != null -> onOpenPlansTab(2)
+                                        else -> onOpenPlansTab(0)
+                                    }
                                 }
-                            }
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        when {
-                            primaryHabitProgress != null -> {
-                                Text(
-                                    text = primaryHabitProgress.habit.name,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = cs.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${primaryHabitProgress.completedCount} / ${primaryHabitProgress.targetPerWeek}",
-                                    style = MaterialTheme.typography.headlineSmall.tabularMono(ext.monoFont),
-                                    color = cs.onSurface,
-                                )
-                                HabitFrequencyDots(
-                                    completedCount = primaryHabitProgress.completedCount,
-                                    scheduledCount = primaryHabitProgress.scheduledCount,
-                                    targetCount = primaryHabitProgress.targetPerWeek,
-                                )
-                            }
-                            tightestCourse != null -> {
-                                val safe = tightestCourse.budget.remainingSafe
-                                Text(
-                                    text = "Faltas seguras",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = cs.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = "$safe mín.",
-                                    style = MaterialTheme.typography.headlineSmall.tabularMono(ext.monoFont),
-                                    color = if (safe <= 2) cs.tertiary else ext.success,
-                                )
-                                Text(
-                                    text = tightestCourse.course.code,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = cs.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            else -> {
-                                val remainingCount = projectSummaries.sumOf { it.remainingTasks }
-                                Text(
-                                    text = "Tarefas ativas",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = cs.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = remainingCount.toString(),
-                                    style = MaterialTheme.typography.headlineSmall.tabularMono(ext.monoFont),
-                                    color = cs.onSurface,
-                                )
-                                Text(
-                                    text = "em ${projectSummaries.size} projetos",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = cs.onSurfaceVariant,
-                                )
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            when {
+                                activeHabitTile != null -> {
+                                    Text(
+                                        text = activeHabitTile.habit.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${activeHabitTile.completedCount} / ${activeHabitTile.targetPerWeek}",
+                                        style = MaterialTheme.typography.headlineSmall.tabularMono(ext.monoFont),
+                                        color = cs.onSurface,
+                                    )
+                                    HabitFrequencyDots(
+                                        completedCount = activeHabitTile.completedCount,
+                                        scheduledCount = activeHabitTile.scheduledCount,
+                                        targetCount = activeHabitTile.targetPerWeek,
+                                    )
+                                }
+                                activeCourseTile != null -> {
+                                    val safe = activeCourseTile.budget.remainingSafe
+                                    Text(
+                                        text = "Faltas seguras",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = "$safe mín.",
+                                        style = MaterialTheme.typography.headlineSmall.tabularMono(ext.monoFont),
+                                        color = if (safe <= 2) cs.tertiary else ext.success,
+                                    )
+                                    Text(
+                                        text = activeCourseTile.course.code,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                else -> {
+                                    val remainingCount = projectSummaries.sumOf { it.remainingTasks }
+                                    Text(
+                                        text = "Tarefas ativas",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = remainingCount.toString(),
+                                        style = MaterialTheme.typography.headlineSmall.tabularMono(ext.monoFont),
+                                        color = cs.onSurface,
+                                    )
+                                    Text(
+                                        text = "em ${projectSummaries.size} projetos",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }
@@ -765,7 +788,7 @@ fun TodayScreen(
         }
 
         // 6. Active Projects Progress Strip (with Pill-Segmented Progress Bars)
-        if (projectSummaries.isNotEmpty()) {
+        if (modules.projects && projectSummaries.isNotEmpty()) {
             item(key = "projects_strip_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp),

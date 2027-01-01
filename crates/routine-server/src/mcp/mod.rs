@@ -73,7 +73,7 @@ pub async fn post_mcp(
                         "name": "routine-server",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "Agente determinístico de rotina, agenda, projetos, hábitos flexíveis (ex: academia), controle de faltas universitárias e fila pessoal de itens para ler, ouvir e assistir (`add_media_item`, `list_media_items`, `update_media_item`, `delete_media_item`). Para recomendar algo da lista sobre um tema, chame `list_media_items` sem `query` estreito e compare semanticamente os motivos (`reason`). Nunca marque falta em aula sem aprovação explícita do usuário (use reschedule_horizon para gerar propostas e approve_proposal após confirmação)."
+                    "instructions": "Agente determinístico de rotina, agenda, projetos, hábitos flexíveis (ex: academia), controle de faltas universitárias e fila pessoal de itens para ler, ouvir e assistir (`add_media_item`, `list_media_items`, `update_media_item`, `delete_media_item`). Para recomendar algo da lista sobre um tema, chame `list_media_items` sem `query` estreito e compare semanticamente os motivos (`reason`). Nunca marque falta em aula sem aprovação explícita do usuário (use reschedule_horizon para gerar propostas e approve_proposal após confirmação). Respeite a preferência de auto-reorganização do usuário: se uma tool retornar `auto_rescheduled: false`, NÃO chame `reschedule_horizon` automaticamente sem pedido explícito do usuário."
                 }
             }))
             .into_response()

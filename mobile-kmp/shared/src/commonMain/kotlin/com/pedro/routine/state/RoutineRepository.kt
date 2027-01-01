@@ -1,15 +1,21 @@
 package com.pedro.routine.state
 
+import com.pedro.routine.model.AppModule
+import com.pedro.routine.model.AppSettings
 import com.pedro.routine.model.BlockKind
 import com.pedro.routine.model.BlockStatus
 import com.pedro.routine.model.ChatMessageDto
 import com.pedro.routine.model.CreateMediaItemRequest
 import com.pedro.routine.model.CreateProjectRequest
 import com.pedro.routine.model.CreateTaskRequest
+import com.pedro.routine.model.FeatureModules
+import com.pedro.routine.model.HydrationStatus
+import com.pedro.routine.model.LogWaterRequest
 import com.pedro.routine.model.MediaCounts
 import com.pedro.routine.model.MediaItem
 import com.pedro.routine.model.MediaKind
 import com.pedro.routine.model.MediaStatus
+import com.pedro.routine.model.OnboardingProbeResult
 import com.pedro.routine.model.ParsedTimetable
 import com.pedro.routine.model.PendingProposal
 import com.pedro.routine.model.Priority
@@ -18,6 +24,10 @@ import com.pedro.routine.model.ScheduleOverview
 import com.pedro.routine.model.SseEvent
 import com.pedro.routine.model.TimeBlock
 import com.pedro.routine.model.TimeWindow
+import com.pedro.routine.model.UpdateAppSettingsRequest
+import com.pedro.routine.model.UpdateFeatureModules
+import com.pedro.routine.model.UpdateHydrationSettingsRequest
+import com.pedro.routine.model.shouldApplyIncomingServerSettings
 import com.pedro.routine.model.UpdateMediaItemRequest
 import com.pedro.routine.model.UpsertHabitRequest
 import com.pedro.routine.model.UpsertSetLogRequest
@@ -78,7 +88,15 @@ data class RoutineUiState(
     val workoutFinishSummary: WorkoutFinishSummary? = null,
     val mediaItems: List<MediaItem> = emptyList(),
     val mediaCounts: MediaCounts = MediaCounts(),
-)
+    val hydration: HydrationStatus? = null,
+    val appSettings: AppSettings? = null,
+) {
+    val effectiveAutoReschedule: Boolean
+        get() = appSettings?.autoRescheduleEnabled ?: config.autoRescheduleEnabled
+
+    val effectiveModules: FeatureModules
+        get() = appSettings?.modules ?: config.modules
+}
 
 class InFlightGuard {
     private val activeKeys = mutableSetOf<String>()
@@ -182,18 +200,53 @@ class RoutineStore(
             _state.update { it.copy(isLoading = true) }
             try {
                 val health = client.health()
+                val currentCfg = _state.value.config
+                // If local offline onboarding/changes are pending upload, never fall back to
+                // GET /api/v1/settings on transient PATCH failure — keep pendingSettingsSync = true
+                // so the next refresh retries without discarding the user's choices.
+                val syncedSettings: AppSettings? = if (currentCfg.pendingSettingsSync) {
+                    runCatching {
+                        client.updateAppSettings(
+                            UpdateAppSettingsRequest(
+                                autoRescheduleEnabled = currentCfg.autoRescheduleEnabled,
+                                modules = currentCfg.modules.toUpdatePayload(),
+                            ),
+                        )
+                    }.getOrNull()
+                } else {
+                    runCatching { client.appSettings() }.getOrNull()
+                }
                 val ov = client.overview()
                 val history = runCatching { client.chatHistory(80) }.getOrElse { _state.value.chatMessages }
                 val workouts = runCatching { client.workoutDashboard() }.getOrElse { _state.value.workoutDashboard }
                 val mediaResp = runCatching { client.listMediaItems(status = "all") }.getOrNull()
+                val hydrationResp = runCatching { client.hydrationStatus() }.getOrNull()
                 val pdfProposal = ov.pendingProposals.firstOrNull { it.payload is ProposalPayload.PdfImport }
+                if (syncedSettings != null) {
+                    val mergedCfg = _state.value.config.copy(
+                        autoRescheduleEnabled = syncedSettings.autoRescheduleEnabled,
+                        modules = syncedSettings.modules,
+                        pendingSettingsSync = false,
+                    )
+                    storage.save(mergedCfg)
+                }
                 _state.update { current ->
                     val refreshedActive = when {
                         current.activeWorkoutSession == null -> null
                         !inFlightWorkoutSets.isEmpty() -> current.activeWorkoutSession
                         else -> workouts?.activeSession
                     }
+                    val nextConfig = if (syncedSettings != null) {
+                        current.config.copy(
+                            autoRescheduleEnabled = syncedSettings.autoRescheduleEnabled,
+                            modules = syncedSettings.modules,
+                            pendingSettingsSync = false,
+                        )
+                    } else {
+                        current.config
+                    }
                     current.copy(
+                        config = nextConfig,
                         isLoading = false,
                         connectionStatus = ConnectionStatus.ONLINE,
                         llmProvider = health.llmProvider,
@@ -203,6 +256,8 @@ class RoutineStore(
                         activeWorkoutSession = refreshedActive,
                         mediaItems = mediaResp?.items ?: current.mediaItems,
                         mediaCounts = mediaResp?.counts ?: current.mediaCounts,
+                        hydration = hydrationResp ?: current.hydration,
+                        appSettings = syncedSettings ?: current.appSettings,
                         editingPdfProposalId = current.editingPdfProposalId ?: pdfProposal?.id,
                         editingTimetable = current.editingTimetable
                             ?: (pdfProposal?.payload as? ProposalPayload.PdfImport)?.timetable,
@@ -466,22 +521,24 @@ class RoutineStore(
                     val linkedTask = _state.value.overview?.tasks?.firstOrNull { it.id == taskId }
                     val logged = elapsedMinutes.coerceAtLeast(1)
                     val markDone = shouldCompleteWholeTask(linkedTask, logged, completeWholeTask)
+                    val autoReschedule = _state.value.effectiveAutoReschedule
                     client.reportTaskProgress(
                         taskId = taskId,
                         addActualMinutes = logged,
                         markDone = markDone,
+                        autoReschedule = autoReschedule,
                     )
                     val ov = client.overview()
                     _state.update {
                         it.copy(
                             overview = ov,
                             banner = BannerFeedback(
-                                message = if (markDone) {
-                                    "Tarefa concluída e agenda ajustada."
-                                } else {
-                                    "Sessão concluída (+${logged}min registrados)."
+                                message = when {
+                                    markDone && autoReschedule -> "Tarefa concluída e agenda ajustada."
+                                    markDone -> "Tarefa concluída."
+                                    else -> "Sessão concluída (+${logged}min registrados)."
                                 },
-                                showUndo = true,
+                                showUndo = autoReschedule,
                             ),
                         )
                     }
@@ -514,16 +571,18 @@ class RoutineStore(
         val logged = elapsedMinutes.coerceAtLeast(1)
         scope.launch {
             try {
+                val autoReschedule = _state.value.effectiveAutoReschedule
                 client.reportTaskProgress(
                     taskId = taskId,
                     addActualMinutes = logged,
                     markDone = false,
+                    autoReschedule = autoReschedule,
                 )
                 val ov = client.overview()
                 _state.update {
                     it.copy(
                         overview = ov,
-                        banner = BannerFeedback("+${logged}min salvos na tarefa.", showUndo = true),
+                        banner = BannerFeedback("+${logged}min salvos na tarefa.", showUndo = autoReschedule),
                     )
                 }
             } catch (t: Throwable) {
@@ -540,12 +599,20 @@ class RoutineStore(
         val client = apiClient ?: return
         scope.launch {
             try {
-                client.reportTaskProgress(taskId = taskId, markDone = true)
+                val autoReschedule = _state.value.effectiveAutoReschedule
+                client.reportTaskProgress(
+                    taskId = taskId,
+                    markDone = true,
+                    autoReschedule = autoReschedule,
+                )
                 val ov = client.overview()
                 _state.update {
                     it.copy(
                         overview = ov,
-                        banner = BannerFeedback("Tarefa concluída e agenda ajustada.", showUndo = true),
+                        banner = BannerFeedback(
+                            message = if (autoReschedule) "Tarefa concluída e agenda ajustada." else "Tarefa concluída.",
+                            showUndo = autoReschedule,
+                        ),
                     )
                 }
             } catch (t: Throwable) {
@@ -560,12 +627,24 @@ class RoutineStore(
         val client = apiClient ?: return
         scope.launch {
             try {
-                client.reportTaskProgress(taskId = taskId, delayExtraMinutes = extraMinutes)
+                val autoReschedule = _state.value.effectiveAutoReschedule
+                client.reportTaskProgress(
+                    taskId = taskId,
+                    delayExtraMinutes = extraMinutes,
+                    autoReschedule = autoReschedule,
+                )
                 val ov = client.overview()
                 _state.update {
                     it.copy(
                         overview = ov,
-                        banner = BannerFeedback("+${extraMinutes}min adicionados e semana replanejada.", showUndo = true),
+                        banner = BannerFeedback(
+                            message = if (autoReschedule) {
+                                "+${extraMinutes}min adicionados e semana replanejada."
+                            } else {
+                                "+${extraMinutes}min adicionados à tarefa."
+                            },
+                            showUndo = autoReschedule,
+                        ),
                     )
                 }
             } catch (t: Throwable) {
@@ -634,10 +713,23 @@ class RoutineStore(
                         estimatedMinutes = estimatedMinutes.coerceAtLeast(15),
                     ),
                 )
-                client.reschedule(14)
+                val autoReschedule = _state.value.effectiveAutoReschedule
+                if (autoReschedule) {
+                    client.reschedule(14)
+                }
                 val ov = client.overview()
                 _state.update {
-                    it.copy(overview = ov, banner = BannerFeedback("Tarefa \"$trimmed\" encaixada na agenda.", showUndo = true))
+                    it.copy(
+                        overview = ov,
+                        banner = BannerFeedback(
+                            message = if (autoReschedule) {
+                                "Tarefa \"$trimmed\" encaixada na agenda."
+                            } else {
+                                "Tarefa \"$trimmed\" criada."
+                            },
+                            showUndo = autoReschedule,
+                        ),
+                    )
                 }
             } catch (t: Throwable) {
                 _state.update {
@@ -670,10 +762,23 @@ class RoutineStore(
                         allowedWindows = listOf(TimeWindow(startMinute, endMinute)),
                     ),
                 )
-                client.reschedule(14)
+                val autoReschedule = _state.value.effectiveAutoReschedule
+                if (autoReschedule) {
+                    client.reschedule(14)
+                }
                 val ov = client.overview()
                 _state.update {
-                    it.copy(overview = ov, banner = BannerFeedback("Hábito \"$trimmed\" salvo e agendado.", showUndo = true))
+                    it.copy(
+                        overview = ov,
+                        banner = BannerFeedback(
+                            message = if (autoReschedule) {
+                                "Hábito \"$trimmed\" salvo e agendado."
+                            } else {
+                                "Hábito \"$trimmed\" salvo."
+                            },
+                            showUndo = autoReschedule,
+                        ),
+                    )
                 }
             } catch (t: Throwable) {
                 _state.update {
@@ -1288,6 +1393,286 @@ class RoutineStore(
         }
     }
 
+    fun logWater(amountMl: Int, note: String? = null) {
+        if (amountMl <= 0) return
+        val client = apiClient ?: run {
+            showError("Conecte ao servidor em Ajustes para registrar água.")
+            return
+        }
+        val previous = _state.value.hydration
+        if (previous != null) {
+            val newTotal = previous.todayTotalMl + amountMl
+            val goal = previous.settings.dailyGoalMl.coerceAtLeast(1)
+            val newRemaining = (goal - newTotal).coerceAtLeast(0)
+            val newProgress = newTotal.toFloat() / goal.toFloat()
+            val newlyReached = newTotal >= goal
+            _state.update { cur ->
+                cur.copy(
+                    hydration = previous.copy(
+                        todayTotalMl = newTotal,
+                        remainingMl = newRemaining,
+                        progressFraction = newProgress,
+                        goalReached = newlyReached,
+                    ),
+                )
+            }
+        }
+        scope.launch {
+            try {
+                val updated = client.logWater(LogWaterRequest(amountMl = amountMl, note = note))
+                _state.update { it.copy(hydration = updated) }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(
+                        hydration = previous ?: it.hydration,
+                        banner = BannerFeedback("Erro ao registrar água: ${t.message}", isError = true),
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteWaterLog(entryId: String) {
+        val client = apiClient ?: return
+        val previous = _state.value.hydration
+        scope.launch {
+            try {
+                val updated = client.deleteWaterLog(entryId)
+                _state.update { it.copy(hydration = updated) }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(
+                        hydration = previous ?: it.hydration,
+                        banner = BannerFeedback("Erro ao remover registro: ${t.message}", isError = true),
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateHydrationSettings(req: UpdateHydrationSettingsRequest) {
+        val client = apiClient ?: return
+        scope.launch {
+            try {
+                val updated = client.updateHydrationSettings(req)
+                _state.update {
+                    it.copy(
+                        hydration = updated,
+                        banner = BannerFeedback("Preferências de hidratação atualizadas."),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(
+                        banner = BannerFeedback("Erro ao salvar hidratação: ${t.message}", isError = true),
+                    )
+                }
+            }
+        }
+    }
+
+    fun setAutoRescheduleEnabled(enabled: Boolean) {
+        val prevConfig = _state.value.config
+        val prevSettings = _state.value.appSettings
+        val optimisticSettings = (prevSettings ?: AppSettings(
+            autoRescheduleEnabled = prevConfig.autoRescheduleEnabled,
+            modules = prevConfig.modules,
+        )).copy(autoRescheduleEnabled = enabled)
+        val client = apiClient
+        val nextConfig = prevConfig.copy(
+            autoRescheduleEnabled = enabled,
+            pendingSettingsSync = client == null || prevConfig.pendingSettingsSync,
+        )
+        storage.save(nextConfig)
+        _state.update { it.copy(config = nextConfig, appSettings = optimisticSettings) }
+
+        if (client == null) return
+        scope.launch {
+            try {
+                val updated = client.updateAppSettings(
+                    UpdateAppSettingsRequest(autoRescheduleEnabled = enabled),
+                )
+                val confirmedCfg = _state.value.config.copy(
+                    autoRescheduleEnabled = updated.autoRescheduleEnabled,
+                    modules = updated.modules,
+                    pendingSettingsSync = false,
+                )
+                storage.save(confirmedCfg)
+                _state.update {
+                    it.copy(
+                        config = confirmedCfg,
+                        appSettings = updated,
+                        banner = BannerFeedback(
+                            if (enabled) {
+                                "Reorganização automática ativada."
+                            } else {
+                                "Reorganização automática desativada."
+                            },
+                        ),
+                    )
+                }
+            } catch (t: Throwable) {
+                storage.save(prevConfig)
+                _state.update {
+                    it.copy(
+                        config = prevConfig,
+                        appSettings = prevSettings,
+                        banner = BannerFeedback("Erro ao salvar preferência: ${t.message}", isError = true),
+                    )
+                }
+            }
+        }
+    }
+
+    fun setModuleEnabled(module: AppModule, enabled: Boolean) {
+        val prevConfig = _state.value.config
+        val prevSettings = _state.value.appSettings
+        val currentModules = _state.value.effectiveModules
+        val nextModules = currentModules.withModule(module, enabled)
+        val optimisticSettings = (prevSettings ?: AppSettings(
+            autoRescheduleEnabled = prevConfig.autoRescheduleEnabled,
+            modules = currentModules,
+        )).copy(modules = nextModules)
+        val client = apiClient
+        val nextConfig = prevConfig.copy(
+            modules = nextModules,
+            pendingSettingsSync = client == null || prevConfig.pendingSettingsSync,
+        )
+        storage.save(nextConfig)
+        _state.update { it.copy(config = nextConfig, appSettings = optimisticSettings) }
+
+        if (enabled) {
+            when (module) {
+                AppModule.HYDRATION -> refreshHydration()
+                AppModule.WORKOUTS -> refreshWorkouts()
+                AppModule.LISTS -> refreshMediaItems()
+                else -> Unit
+            }
+        }
+
+        if (client == null) return
+        scope.launch {
+            try {
+                val updated = client.updateAppSettings(
+                    UpdateAppSettingsRequest(modules = UpdateFeatureModules.single(module, enabled)),
+                )
+                val confirmedCfg = _state.value.config.copy(
+                    autoRescheduleEnabled = updated.autoRescheduleEnabled,
+                    modules = updated.modules,
+                    pendingSettingsSync = false,
+                )
+                storage.save(confirmedCfg)
+                _state.update {
+                    it.copy(
+                        config = confirmedCfg,
+                        appSettings = updated,
+                        banner = BannerFeedback(
+                            if (enabled) "${module.titlePt} ativada." else "${module.titlePt} desativada.",
+                        ),
+                    )
+                }
+            } catch (t: Throwable) {
+                storage.save(prevConfig)
+                _state.update {
+                    it.copy(
+                        config = prevConfig,
+                        appSettings = prevSettings,
+                        banner = BannerFeedback("Erro ao atualizar função: ${t.message}", isError = true),
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun probeOnboardingConnection(
+        serverUrl: String,
+        authToken: String,
+    ): OnboardingProbeResult {
+        val cleanUrl = serverUrl.trim().trimEnd('/')
+        val cleanToken = authToken.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank()) {
+            return OnboardingProbeResult(
+                success = false,
+                errorMessage = "Informe a URL do servidor e o Bearer Token.",
+            )
+        }
+        val probeClient = RoutineApiClient(cleanUrl, cleanToken)
+        return try {
+            val health = probeClient.health()
+            val settings = probeClient.appSettings()
+            OnboardingProbeResult(
+                success = true,
+                llmProvider = health.llmProvider,
+                settings = settings,
+            )
+        } catch (t: Throwable) {
+            OnboardingProbeResult(
+                success = false,
+                errorMessage = t.message ?: "Não foi possível conectar ao servidor.",
+            )
+        } finally {
+            probeClient.close()
+        }
+    }
+
+    fun completeOnboarding(
+        serverUrl: String,
+        authToken: String,
+        darkTheme: Boolean,
+        hideSleepInWeek: Boolean,
+        autoRescheduleEnabled: Boolean,
+        modules: FeatureModules,
+    ) {
+        val cleanUrl = serverUrl.trim().trimEnd('/')
+        val cleanToken = authToken.trim()
+        val configured = cleanUrl.isNotBlank() && cleanToken.isNotBlank()
+        val nextConfig = RoutineAppConfig(
+            serverUrl = cleanUrl.ifBlank { _state.value.config.serverUrl },
+            authToken = cleanToken,
+            darkTheme = darkTheme,
+            hideSleepInWeek = hideSleepInWeek,
+            onboardingCompleted = true,
+            autoRescheduleEnabled = autoRescheduleEnabled,
+            modules = modules,
+            // Mark pending so reconnect/refreshAll pushes these choices on connect
+            pendingSettingsSync = true,
+        )
+        storage.save(nextConfig)
+        _state.update {
+            it.copy(
+                config = nextConfig,
+                appSettings = AppSettings(
+                    autoRescheduleEnabled = autoRescheduleEnabled,
+                    modules = modules,
+                ),
+            )
+        }
+        if (configured) {
+            reconnect(nextConfig)
+        } else {
+            disconnect()
+            _state.update { it.copy(connectionStatus = ConnectionStatus.UNCONFIGURED) }
+        }
+    }
+
+    fun refreshMediaItems() {
+        val client = apiClient ?: return
+        scope.launch {
+            runCatching { client.listMediaItems(status = "all") }
+                .onSuccess { resp ->
+                    _state.update { it.copy(mediaItems = resp.items, mediaCounts = resp.counts) }
+                }
+        }
+    }
+
+    fun refreshHydration() {
+        val client = apiClient ?: return
+        scope.launch {
+            runCatching { client.hydrationStatus() }
+                .onSuccess { status -> _state.update { it.copy(hydration = status) } }
+        }
+    }
+
     fun close() {
         disconnect()
     }
@@ -1341,6 +1726,29 @@ class RoutineStore(
             is SseEvent.Reminder -> {
                 _state.update {
                     it.copy(banner = BannerFeedback("Em ${event.startsInMinutes} min: ${event.title}"))
+                }
+            }
+
+            is SseEvent.HydrationUpdated -> {
+                refreshHydration()
+            }
+
+            is SseEvent.SettingsUpdated -> {
+                if (!shouldApplyIncomingServerSettings(_state.value.config.pendingSettingsSync)) {
+                    return
+                }
+                val updated = event.settings
+                val syncedCfg = _state.value.config.copy(
+                    autoRescheduleEnabled = updated.autoRescheduleEnabled,
+                    modules = updated.modules,
+                    pendingSettingsSync = false,
+                )
+                storage.save(syncedCfg)
+                _state.update {
+                    it.copy(
+                        config = syncedCfg,
+                        appSettings = updated,
+                    )
                 }
             }
         }

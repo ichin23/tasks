@@ -1,5 +1,6 @@
 package com.pedro.routine.network
 
+import com.pedro.routine.model.AppSettings
 import com.pedro.routine.model.BlockStatus
 import com.pedro.routine.model.ChatMessageDto
 import com.pedro.routine.model.ChatRequest
@@ -10,6 +11,8 @@ import com.pedro.routine.model.CreateTaskRequest
 import com.pedro.routine.model.DeleteMediaItemResponse
 import com.pedro.routine.model.ExerciseHistoryResponse
 import com.pedro.routine.model.HealthResponse
+import com.pedro.routine.model.HydrationStatus
+import com.pedro.routine.model.LogWaterRequest
 import com.pedro.routine.model.MediaItem
 import com.pedro.routine.model.MediaKind
 import com.pedro.routine.model.MediaListResponse
@@ -18,6 +21,7 @@ import com.pedro.routine.model.PendingProposal
 import com.pedro.routine.model.Priority
 import com.pedro.routine.model.Project
 import com.pedro.routine.model.ProposalActionResponse
+import com.pedro.routine.model.PushTestResponse
 import com.pedro.routine.model.RecurringHabit
 import com.pedro.routine.model.RescheduleResponse
 import com.pedro.routine.model.RoutineJson
@@ -25,6 +29,8 @@ import com.pedro.routine.model.ScheduleOverview
 import com.pedro.routine.model.SseEvent
 import com.pedro.routine.model.Task
 import com.pedro.routine.model.UndoResponse
+import com.pedro.routine.model.UpdateAppSettingsRequest
+import com.pedro.routine.model.UpdateHydrationSettingsRequest
 import com.pedro.routine.model.UpdateMediaItemRequest
 import com.pedro.routine.model.UpsertHabitRequest
 import com.pedro.routine.model.UpsertSetLogRequest
@@ -207,6 +213,7 @@ class RoutineApiClient(
         addActualMinutes: Int = 0,
         delayExtraMinutes: Int? = null,
         markDone: Boolean = false,
+        autoReschedule: Boolean = true,
     ) {
         val resp = client.post("$normalizedBaseUrl/api/v1/tasks/$taskId/progress") {
             header(HttpHeaders.Authorization, authHeaderValue)
@@ -216,7 +223,7 @@ class RoutineApiClient(
                     addActualMinutes = addActualMinutes,
                     delayExtraMinutes = delayExtraMinutes,
                     markDone = markDone,
-                    autoReschedule = true,
+                    autoReschedule = autoReschedule,
                 ),
             )
         }
@@ -504,6 +511,81 @@ class RoutineApiClient(
         return decodeOrThrow<DeleteMediaItemResponse>(resp).deleted
     }
 
+    suspend fun hydrationStatus(): HydrationStatus {
+        val resp = client.get("$normalizedBaseUrl/api/v1/hydration") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun logWater(req: LogWaterRequest): HydrationStatus {
+        val resp = client.post("$normalizedBaseUrl/api/v1/hydration/logs") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun deleteWaterLog(id: String): HydrationStatus {
+        val resp = client.delete("$normalizedBaseUrl/api/v1/hydration/logs/$id") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun updateHydrationSettings(req: UpdateHydrationSettingsRequest): HydrationStatus {
+        val resp = client.patch("$normalizedBaseUrl/api/v1/hydration/settings") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun appSettings(): AppSettings {
+        val resp = client.get("$normalizedBaseUrl/api/v1/settings") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun updateAppSettings(request: UpdateAppSettingsRequest): AppSettings {
+        val resp = client.patch("$normalizedBaseUrl/api/v1/settings") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(request)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun registerPushEndpoint(endpoint: String, deviceName: String) {
+        val resp = client.post("$normalizedBaseUrl/api/v1/push/register") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(RegisterPushBody(endpoint = endpoint, deviceName = deviceName))
+        }
+        ensureSuccess(resp)
+    }
+
+    suspend fun unregisterPushEndpoint(endpoint: String) {
+        val resp = client.delete("$normalizedBaseUrl/api/v1/push/register") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(UnregisterPushBody(endpoint = endpoint))
+        }
+        ensureSuccess(resp)
+    }
+
+    suspend fun sendTestPush(endpoint: String? = null): PushTestResponse {
+        val resp = client.post("$normalizedBaseUrl/api/v1/push/test") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(TestPushBody(endpoint = endpoint))
+        }
+        return decodeOrThrow(resp)
+    }
+
     /** Resilient SSE stream emitting live events from `/api/v1/events` with automatic reconnect. */
     fun observeSseEvents(): Flow<SseStreamMessage> = flow {
         val url = "$normalizedBaseUrl/api/v1/events"
@@ -613,5 +695,21 @@ class RoutineApiClient(
     private data class FinishSessionBody(
         val abandon: Boolean = false,
         val notes: String = "",
+    )
+
+    @Serializable
+    private data class RegisterPushBody(
+        val endpoint: String,
+        @SerialName("device_name") val deviceName: String,
+    )
+
+    @Serializable
+    private data class UnregisterPushBody(
+        val endpoint: String,
+    )
+
+    @Serializable
+    private data class TestPushBody(
+        val endpoint: String? = null,
     )
 }

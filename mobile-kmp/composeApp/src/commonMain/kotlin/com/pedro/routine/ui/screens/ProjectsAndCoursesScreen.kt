@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.pedro.routine.model.AppModule
 import com.pedro.routine.model.CourseWithBudget
 import com.pedro.routine.model.HabitWeekProgress
 import com.pedro.routine.model.ParsedTimetable
@@ -60,6 +61,7 @@ import com.pedro.routine.model.sundayWeekDates
 import com.pedro.routine.model.todayLocal
 import com.pedro.routine.model.weekdayShortPtFromBackend
 import com.pedro.routine.state.RoutineUiState
+import com.pedro.routine.ui.components.ModuleDisabledGate
 import com.pedro.routine.ui.theme.AbsenceBudgetMeter
 import com.pedro.routine.ui.theme.ConnectedPrioritySelector
 import com.pedro.routine.ui.theme.ExpressiveActionButton
@@ -94,8 +96,10 @@ fun ProjectsAndCoursesScreen(
     onUpdateTimetable: (ParsedTimetable) -> Unit,
     onConfirmPdfProposal: (PendingProposal, ParsedTimetable) -> Unit,
     onRejectProposal: (String) -> Unit,
+    onEnableModule: (AppModule) -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
+    val modules = state.effectiveModules
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
 
     Column(
@@ -135,30 +139,54 @@ fun ProjectsAndCoursesScreen(
         }
 
         when (selectedTab) {
-            0 -> ProjectsTab(
-                state = state,
-                focusedProjectId = focusedProjectId,
-                onFocusedProjectConsumed = onFocusedProjectConsumed,
-                onCreateProject = onCreateProject,
-                onUpdateProjectPriority = onUpdateProjectPriority,
-                onCreateTask = onCreateTask,
-                onMarkTaskDone = onMarkTaskDone,
-                onReportTaskDelay = onReportTaskDelay,
-                onAskAgentBreakdown = onAskAgentBreakdown,
-            )
+            0 -> if (!modules.projects) {
+                ModuleDisabledGate(
+                    module = AppModule.PROJECTS,
+                    onEnable = { onEnableModule(AppModule.PROJECTS) },
+                    modifier = Modifier.weight(1f).padding(bottom = 84.dp),
+                )
+            } else {
+                ProjectsTab(
+                    state = state,
+                    focusedProjectId = focusedProjectId,
+                    onFocusedProjectConsumed = onFocusedProjectConsumed,
+                    onCreateProject = onCreateProject,
+                    onUpdateProjectPriority = onUpdateProjectPriority,
+                    onCreateTask = onCreateTask,
+                    onMarkTaskDone = onMarkTaskDone,
+                    onReportTaskDelay = onReportTaskDelay,
+                    onAskAgentBreakdown = onAskAgentBreakdown,
+                )
+            }
 
-            1 -> HabitsTab(
-                state = state,
-                onCreateHabit = onCreateHabit,
-            )
+            1 -> if (!modules.habits) {
+                ModuleDisabledGate(
+                    module = AppModule.HABITS,
+                    onEnable = { onEnableModule(AppModule.HABITS) },
+                    modifier = Modifier.weight(1f).padding(bottom = 84.dp),
+                )
+            } else {
+                HabitsTab(
+                    state = state,
+                    onCreateHabit = onCreateHabit,
+                )
+            }
 
-            else -> CoursesAndPdfTab(
-                state = state,
-                onPickPdf = onPickPdf,
-                onUpdateTimetable = onUpdateTimetable,
-                onConfirmPdfProposal = onConfirmPdfProposal,
-                onRejectProposal = onRejectProposal,
-            )
+            else -> if (!modules.courses) {
+                ModuleDisabledGate(
+                    module = AppModule.COURSES,
+                    onEnable = { onEnableModule(AppModule.COURSES) },
+                    modifier = Modifier.weight(1f).padding(bottom = 84.dp),
+                )
+            } else {
+                CoursesAndPdfTab(
+                    state = state,
+                    onPickPdf = onPickPdf,
+                    onUpdateTimetable = onUpdateTimetable,
+                    onConfirmPdfProposal = onConfirmPdfProposal,
+                    onRejectProposal = onRejectProposal,
+                )
+            }
         }
     }
 }
@@ -348,6 +376,7 @@ private fun ProjectsTab(
                     onMarkTaskDone = onMarkTaskDone,
                     onReportTaskDelay = onReportTaskDelay,
                     onAskAgentBreakdown = { onAskAgentBreakdown(summary.project) },
+                    agentEnabled = state.effectiveModules.agent,
                 )
             }
         }
@@ -363,6 +392,7 @@ private fun ProjectCard(
     onMarkTaskDone: (String) -> Unit,
     onReportTaskDelay: (String) -> Unit,
     onAskAgentBreakdown: () -> Unit,
+    agentEnabled: Boolean = true,
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalRoutineColors.current
@@ -409,29 +439,31 @@ private fun ProjectCard(
                     )
                 }
             }
-            Spacer(Modifier.width(8.dp))
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(cs.primaryContainer)
-                    .clickable(onClick = onAskAgentBreakdown)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+            if (agentEnabled) {
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(cs.primaryContainer)
+                        .clickable(onClick = onAskAgentBreakdown)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                 ) {
-                    Icon(
-                        imageVector = RoutineIcons.agent(filled = true),
-                        contentDescription = null,
-                        tint = cs.onPrimaryContainer,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = "Quebrar",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = cs.onPrimaryContainer,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = RoutineIcons.agent(filled = true),
+                            contentDescription = null,
+                            tint = cs.onPrimaryContainer,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Quebrar",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = cs.onPrimaryContainer,
+                        )
+                    }
                 }
             }
         }

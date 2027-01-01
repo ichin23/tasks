@@ -493,6 +493,18 @@ sealed interface SseEvent {
         @SerialName("starts_in_minutes") val startsInMinutes: Long,
     ) : SseEvent
 
+    @Serializable
+    data class HydrationUpdated(
+        @SerialName("today_total_ml") val todayTotalMl: Int,
+        @SerialName("daily_goal_ml") val dailyGoalMl: Int,
+        @SerialName("goal_reached") val goalReached: Boolean,
+    ) : SseEvent
+
+    @Serializable
+    data class SettingsUpdated(
+        val settings: AppSettings,
+    ) : SseEvent
+
     companion object {
         fun decodeFromJson(rawJson: String): SseEvent? {
             val env = runCatching { RoutineJson.decodeFromString<SseEnvelope>(rawJson) }.getOrNull()
@@ -503,6 +515,8 @@ sealed interface SseEvent {
                     "proposal_created" -> RoutineJson.decodeFromJsonElement<ProposalCreated>(env.data)
                     "proposal_resolved" -> RoutineJson.decodeFromJsonElement<ProposalResolved>(env.data)
                     "reminder" -> RoutineJson.decodeFromJsonElement<Reminder>(env.data)
+                    "hydration_updated" -> RoutineJson.decodeFromJsonElement<HydrationUpdated>(env.data)
+                    "settings_updated" -> RoutineJson.decodeFromJsonElement<SettingsUpdated>(env.data)
                     else -> null
                 }
             }.getOrNull()

@@ -156,4 +156,12 @@ pub enum SseEvent {
         title: String,
         starts_in_minutes: i64,
     },
+    HydrationUpdated {
+        today_total_ml: u32,
+        daily_goal_ml: u32,
+        goal_reached: bool,
+    },
+    SettingsUpdated {
+        settings: crate::settings::AppSettings,
+    },
 }

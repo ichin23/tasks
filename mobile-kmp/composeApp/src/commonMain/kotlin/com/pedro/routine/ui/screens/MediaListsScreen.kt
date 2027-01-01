@@ -169,28 +169,30 @@ fun MediaListsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(cs.primaryContainer)
-                        .clickable { onAskRecommendation(DEFAULT_MEDIA_RECOMMENDATION_PROMPT) }
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                if (state.effectiveModules.agent) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(cs.primaryContainer)
+                            .clickable { onAskRecommendation(DEFAULT_MEDIA_RECOMMENDATION_PROMPT) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
                     ) {
-                        Icon(
-                            imageVector = RoutineIcons.agent(filled = true),
-                            contentDescription = null,
-                            tint = cs.onPrimaryContainer,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = "Indicar",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = cs.onPrimaryContainer,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = RoutineIcons.agent(filled = true),
+                                contentDescription = null,
+                                tint = cs.onPrimaryContainer,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "Indicar",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = cs.onPrimaryContainer,
+                            )
+                        }
                     }
                 }
                 TactileCircleIconButton(

@@ -1,10 +1,12 @@
 package com.pedro.routine.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -47,6 +50,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.pedro.routine.model.AppModule
 import com.pedro.routine.model.BlockKind
 import com.pedro.routine.model.BlockStatus
 import com.pedro.routine.model.ProjectStatus
@@ -59,17 +63,22 @@ import com.pedro.routine.state.ConnectionStatus
 import com.pedro.routine.state.RoutineStore
 import com.pedro.routine.state.RoutineUiState
 import com.pedro.routine.ui.components.FloatingDockBar
+import com.pedro.routine.ui.components.ModuleDisabledScreenShell
 import com.pedro.routine.ui.components.PerspectiveDrawerScaffold
 import com.pedro.routine.ui.components.QuickAddSheet
 import com.pedro.routine.ui.screens.AgentChatScreen
 import com.pedro.routine.ui.screens.FocusSessionScreen
+import com.pedro.routine.ui.screens.HydrationScreen
 import com.pedro.routine.ui.screens.MediaListsScreen
 import com.pedro.routine.ui.screens.ProjectsAndCoursesScreen
 import com.pedro.routine.ui.screens.SettingsScreen
 import com.pedro.routine.ui.screens.TodayScreen
+import com.pedro.routine.ui.screens.UnifiedPushUiState
 import com.pedro.routine.ui.screens.WeekScreen
+import com.pedro.routine.ui.screens.WelcomeOnboardingScreen
 import com.pedro.routine.ui.screens.WorkoutSessionScreen
 import com.pedro.routine.ui.screens.WorkoutsScreen
+import com.pedro.routine.ui.theme.ExpressiveSprings
 import com.pedro.routine.ui.theme.LocalRoutineColors
 import com.pedro.routine.ui.theme.RoutineIcons
 import com.pedro.routine.ui.theme.RoutineRadius
@@ -91,6 +100,7 @@ enum class AppDestination(val label: String) {
     PLANS("Planos"),
     WORKOUTS("Academia"),
     LISTS("Listas"),
+    HYDRATION("Hidratação"),
 }
 
 enum class DockDestination(val label: String, val destination: AppDestination) {
@@ -103,7 +113,7 @@ private fun AppDestination.toDockOrNull(): DockDestination? = when (this) {
     AppDestination.TODAY -> DockDestination.TODAY
     AppDestination.WEEK -> DockDestination.WEEK
     AppDestination.AGENT -> DockDestination.AGENT
-    AppDestination.PLANS, AppDestination.WORKOUTS, AppDestination.LISTS -> null
+    AppDestination.PLANS, AppDestination.WORKOUTS, AppDestination.LISTS, AppDestination.HYDRATION -> null
 }
 
 @Composable
@@ -112,11 +122,17 @@ fun RoutineApp(
     onRequestPdfPick: (target: PdfPickTarget, hint: String?) -> Unit,
     platformBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
     openQuickAddRequestId: Int = 0,
+    openHydrationRequestId: Int = 0,
+    pushUiState: UnifiedPushUiState? = null,
+    onToggleUnifiedPush: (Boolean) -> Unit = {},
+    onSendTestPush: () -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {},
 ) {
     val state by store.state.collectAsState()
     var destination by remember { mutableStateOf(AppDestination.TODAY) }
     var drawerOpen by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showOnboarding by remember { mutableStateOf(false) }
     var showQuickAdd by remember { mutableStateOf(false) }
     var activeFocusSnapshot by remember { mutableStateOf<TimeBlock?>(null) }
     var plansInitialTab by remember { mutableIntStateOf(0) }
@@ -129,6 +145,17 @@ fun RoutineApp(
             showSettings = false
             activeFocusSnapshot = null
             showQuickAdd = true
+        }
+    }
+
+    LaunchedEffect(openHydrationRequestId) {
+        if (openHydrationRequestId > 0) {
+            drawerOpen = false
+            showSettings = false
+            activeFocusSnapshot = null
+            showQuickAdd = false
+            destination = AppDestination.HYDRATION
+            store.refreshHydration()
         }
     }
 
@@ -152,8 +179,10 @@ fun RoutineApp(
         } ?: todayBlocks.firstOrNull { it.status != BlockStatus.COMPLETED && it.kind != BlockKind.SLEEP }
     }
 
+    val modules = state.effectiveModules
+    val onboardingVisible = !state.config.onboardingCompleted || showOnboarding
     val workoutOverlayVisible = state.activeWorkoutSession != null || state.workoutFinishSummary != null
-    val fullScreenOverlayVisible = showSettings || activeFocusSnapshot != null || workoutOverlayVisible
+    val fullScreenOverlayVisible = onboardingVisible || showSettings || activeFocusSnapshot != null || workoutOverlayVisible
 
     fun handleStartFocusBlock(block: TimeBlock) {
         val dash = state.workoutDashboard
@@ -175,11 +204,14 @@ fun RoutineApp(
         activeFocusSnapshot = block
     }
 
-    // Back button closes drawer first, then Settings (Focus & Workout overlays handle their own back)
+    // Back button closes drawer first, then Settings or reopened Onboarding
     platformBackHandler(drawerOpen && !fullScreenOverlayVisible) {
         drawerOpen = false
     }
-    platformBackHandler(showSettings && activeFocusSnapshot == null && !workoutOverlayVisible) {
+    platformBackHandler(showOnboarding && state.config.onboardingCompleted) {
+        showOnboarding = false
+    }
+    platformBackHandler(showSettings && !onboardingVisible && activeFocusSnapshot == null && !workoutOverlayVisible) {
         showSettings = false
     }
 
@@ -256,6 +288,8 @@ fun RoutineApp(
                                 },
                                 onOpenWorkouts = { destination = AppDestination.WORKOUTS },
                                 onOpenLists = { destination = AppDestination.LISTS },
+                                onOpenHydration = { destination = AppDestination.HYDRATION },
+                                onLogWater = { ml -> store.logWater(ml) },
                                 onAskMediaRecommendation = { prompt ->
                                     chatPrefill = prompt
                                     destination = AppDestination.AGENT
@@ -304,59 +338,138 @@ fun RoutineApp(
                                 onUpdateTimetable = { store.updateEditingTimetable(it) },
                                 onConfirmPdfProposal = { prop, tt -> store.approveProposal(prop, tt) },
                                 onRejectProposal = { id -> store.rejectProposal(id) },
+                                onEnableModule = { mod -> store.setModuleEnabled(mod, true) },
                             )
 
-                            AppDestination.WORKOUTS -> WorkoutsScreen(
-                                state = state,
-                                platformBackHandler = platformBackHandler,
-                                onOpenDrawer = { drawerOpen = true },
-                                onPickWorkoutPdf = { onRequestPdfPick(PdfPickTarget.WORKOUT, null) },
-                                onActivateProgram = { pid, startOrder, hid ->
-                                    store.activateWorkoutProgram(pid, startOrder, hid)
+                            AppDestination.WORKOUTS -> AnimatedContent(
+                                targetState = modules.workouts,
+                                transitionSpec = {
+                                    fadeIn(ExpressiveSprings.fastEffects()) togetherWith
+                                        fadeOut(ExpressiveSprings.fastEffects())
                                 },
-                                onDeleteProgram = { pid -> store.deleteWorkoutProgram(pid) },
-                                onUpdateProgramSettings = { pid, order, updHabit, hid ->
-                                    store.updateWorkoutProgramSettings(pid, order, updHabit, hid)
-                                },
-                                onStartWorkout = { tplId -> store.startWorkoutSession(tplId) },
-                                onResumeWorkout = { sid -> store.resumeActiveWorkout(sid) },
-                                onLoadExerciseHistory = { key -> store.loadExerciseHistory(key) },
-                                onCloseExerciseHistory = { store.clearSelectedExerciseHistory() },
-                                onOpenCompletedSession = { sid -> store.openCompletedSessionForEdit(sid) },
-                                onCloseEditingSession = { store.closeEditingCompletedSession() },
-                                onUpsertCompletedSet = { sid, exId, setNum, w, r, note, done ->
-                                    store.upsertWorkoutSet(sid, exId, setNum, w, r, note, done)
-                                },
-                                onDeleteCompletedSession = { sid -> store.deleteWorkoutSession(sid) },
-                            )
+                                label = "workouts_gate",
+                            ) { enabled ->
+                                if (!enabled) {
+                                    ModuleDisabledScreenShell(
+                                        module = AppModule.WORKOUTS,
+                                        onOpenDrawer = { drawerOpen = true },
+                                        onEnable = { store.setModuleEnabled(AppModule.WORKOUTS, true) },
+                                    )
+                                } else {
+                                    WorkoutsScreen(
+                                        state = state,
+                                        platformBackHandler = platformBackHandler,
+                                        onOpenDrawer = { drawerOpen = true },
+                                        onPickWorkoutPdf = { onRequestPdfPick(PdfPickTarget.WORKOUT, null) },
+                                        onActivateProgram = { pid, startOrder, hid ->
+                                            store.activateWorkoutProgram(pid, startOrder, hid)
+                                        },
+                                        onDeleteProgram = { pid -> store.deleteWorkoutProgram(pid) },
+                                        onUpdateProgramSettings = { pid, order, updHabit, hid ->
+                                            store.updateWorkoutProgramSettings(pid, order, updHabit, hid)
+                                        },
+                                        onStartWorkout = { tplId -> store.startWorkoutSession(tplId) },
+                                        onResumeWorkout = { sid -> store.resumeActiveWorkout(sid) },
+                                        onLoadExerciseHistory = { key -> store.loadExerciseHistory(key) },
+                                        onCloseExerciseHistory = { store.clearSelectedExerciseHistory() },
+                                        onOpenCompletedSession = { sid -> store.openCompletedSessionForEdit(sid) },
+                                        onCloseEditingSession = { store.closeEditingCompletedSession() },
+                                        onUpsertCompletedSet = { sid, exId, setNum, w, r, note, done ->
+                                            store.upsertWorkoutSet(sid, exId, setNum, w, r, note, done)
+                                        },
+                                        onDeleteCompletedSession = { sid -> store.deleteWorkoutSession(sid) },
+                                    )
+                                }
+                            }
 
-                            AppDestination.LISTS -> MediaListsScreen(
-                                state = state,
-                                onOpenDrawer = { drawerOpen = true },
-                                onCreateItem = { kind, title, reason, url, tags ->
-                                    store.createMediaItem(kind, title, reason, url, tags)
+                            AppDestination.LISTS -> AnimatedContent(
+                                targetState = modules.lists,
+                                transitionSpec = {
+                                    fadeIn(ExpressiveSprings.fastEffects()) togetherWith
+                                        fadeOut(ExpressiveSprings.fastEffects())
                                 },
-                                onUpdateItem = { id, kind, title, reason, url, tags, status ->
-                                    store.updateMediaItem(id, kind, title, reason, url, tags, status)
-                                },
-                                onSetStatus = { id, status -> store.setMediaItemStatus(id, status) },
-                                onDeleteItem = { id -> store.deleteMediaItem(id) },
-                                onAskRecommendation = { prompt ->
-                                    chatPrefill = prompt
-                                    destination = AppDestination.AGENT
-                                },
-                            )
+                                label = "lists_gate",
+                            ) { enabled ->
+                                if (!enabled) {
+                                    ModuleDisabledScreenShell(
+                                        module = AppModule.LISTS,
+                                        onOpenDrawer = { drawerOpen = true },
+                                        onEnable = { store.setModuleEnabled(AppModule.LISTS, true) },
+                                    )
+                                } else {
+                                    MediaListsScreen(
+                                        state = state,
+                                        onOpenDrawer = { drawerOpen = true },
+                                        onCreateItem = { kind, title, reason, url, tags ->
+                                            store.createMediaItem(kind, title, reason, url, tags)
+                                        },
+                                        onUpdateItem = { id, kind, title, reason, url, tags, status ->
+                                            store.updateMediaItem(id, kind, title, reason, url, tags, status)
+                                        },
+                                        onSetStatus = { id, status -> store.setMediaItemStatus(id, status) },
+                                        onDeleteItem = { id -> store.deleteMediaItem(id) },
+                                        onAskRecommendation = { prompt ->
+                                            chatPrefill = prompt
+                                            destination = AppDestination.AGENT
+                                        },
+                                    )
+                                }
+                            }
 
-                            AppDestination.AGENT -> AgentChatScreen(
-                                state = state,
-                                prefillPrompt = chatPrefill,
-                                onPrefillConsumed = { chatPrefill = null },
-                                onOpenDrawer = { drawerOpen = true },
-                                onSendMessage = { store.sendChat(it) },
-                                onUndo = { store.undoLastChange() },
-                                onReschedule = { store.rescheduleNow() },
-                                onPickPdf = { onRequestPdfPick(PdfPickTarget.TIMETABLE, null) },
-                            )
+                            AppDestination.HYDRATION -> AnimatedContent(
+                                targetState = modules.hydration,
+                                transitionSpec = {
+                                    fadeIn(ExpressiveSprings.fastEffects()) togetherWith
+                                        fadeOut(ExpressiveSprings.fastEffects())
+                                },
+                                label = "hydration_gate",
+                            ) { enabled ->
+                                if (!enabled) {
+                                    ModuleDisabledScreenShell(
+                                        module = AppModule.HYDRATION,
+                                        onOpenDrawer = { drawerOpen = true },
+                                        onEnable = { store.setModuleEnabled(AppModule.HYDRATION, true) },
+                                    )
+                                } else {
+                                    HydrationScreen(
+                                        status = state.hydration,
+                                        isLoading = state.isLoading,
+                                        onOpenDrawer = { drawerOpen = true },
+                                        onRefresh = { store.refreshHydration() },
+                                        onLogWater = { ml -> store.logWater(ml) },
+                                        onDeleteLog = { id -> store.deleteWaterLog(id) },
+                                        onUpdateSettings = { req -> store.updateHydrationSettings(req) },
+                                    )
+                                }
+                            }
+
+                            AppDestination.AGENT -> AnimatedContent(
+                                targetState = modules.agent,
+                                transitionSpec = {
+                                    fadeIn(ExpressiveSprings.fastEffects()) togetherWith
+                                        fadeOut(ExpressiveSprings.fastEffects())
+                                },
+                                label = "agent_gate",
+                            ) { enabled ->
+                                if (!enabled) {
+                                    ModuleDisabledScreenShell(
+                                        module = AppModule.AGENT,
+                                        onOpenDrawer = { drawerOpen = true },
+                                        onEnable = { store.setModuleEnabled(AppModule.AGENT, true) },
+                                    )
+                                } else {
+                                    AgentChatScreen(
+                                        state = state,
+                                        prefillPrompt = chatPrefill,
+                                        onPrefillConsumed = { chatPrefill = null },
+                                        onOpenDrawer = { drawerOpen = true },
+                                        onSendMessage = { store.sendChat(it) },
+                                        onUndo = { store.undoLastChange() },
+                                        onReschedule = { store.rescheduleNow() },
+                                        onPickPdf = { onRequestPdfPick(PdfPickTarget.TIMETABLE, null) },
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -375,6 +488,7 @@ fun RoutineApp(
                             pendingProposalCount = pendingCount,
                             onSelect = { destination = it.destination },
                             onQuickAdd = { showQuickAdd = true },
+                            agentEnabled = modules.agent,
                         )
                     }
                 }
@@ -398,6 +512,16 @@ fun RoutineApp(
                         onSaveConfig = { store.updateConfig(it, testAfterSave = true) },
                         onSetDarkTheme = { store.setDarkTheme(it) },
                         onToggleHideSleep = { store.toggleHideSleepInWeek() },
+                        onSetAutoReschedule = { store.setAutoRescheduleEnabled(it) },
+                        onToggleModule = { mod, enabled -> store.setModuleEnabled(mod, enabled) },
+                        onReopenOnboarding = {
+                            showSettings = false
+                            showOnboarding = true
+                        },
+                        pushUiState = pushUiState,
+                        onToggleUnifiedPush = onToggleUnifiedPush,
+                        onSendTestPush = onSendTestPush,
+                        onOpenNotificationSettings = onOpenNotificationSettings,
                     )
                 }
             }
@@ -491,10 +615,40 @@ fun RoutineApp(
                 }
             }
 
-            if (showQuickAdd) {
+            // Full-screen Welcome / Onboarding Wizard (first launch or reopened from Settings)
+            AnimatedVisibility(
+                visible = onboardingVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                WelcomeOnboardingScreen(
+                    state = state,
+                    canDismiss = state.config.onboardingCompleted,
+                    onDismiss = { showOnboarding = false },
+                    onPreviewDarkTheme = { store.setDarkTheme(it) },
+                    onProbeConnection = { url, tok -> store.probeOnboardingConnection(url, tok) },
+                    onComplete = { url, tok, dark, hideSleep, autoResched, selectedMods ->
+                        showOnboarding = false
+                        store.completeOnboarding(
+                            serverUrl = url,
+                            authToken = tok,
+                            darkTheme = dark,
+                            hideSleepInWeek = hideSleep,
+                            autoRescheduleEnabled = autoResched,
+                            modules = selectedMods,
+                        )
+                    },
+                    pushUiState = pushUiState,
+                    onToggleUnifiedPush = onToggleUnifiedPush,
+                    onOpenNotificationSettings = onOpenNotificationSettings,
+                )
+            }
+
+            if (showQuickAdd && !onboardingVisible) {
                 QuickAddSheet(
                     projects = state.overview?.projects.orEmpty(),
                     currentFocusBlock = currentFocusBlock,
+                    modules = modules,
                     onDismiss = { showQuickAdd = false },
                     onCreateTask = { projectId, title, mins -> store.createTask(projectId, title, mins) },
                     onCreateMediaItem = { kind, title, reason, url, tags ->
@@ -508,6 +662,7 @@ fun RoutineApp(
                     onCreateHabit = { name, mins, target -> store.createHabit(name, mins, target) },
                     onPickPdf = { onRequestPdfPick(PdfPickTarget.TIMETABLE, null) },
                     onStartFocus = { block -> handleStartFocusBlock(block) },
+                    onOpenSettings = { showSettings = true },
                 )
             }
         }
@@ -601,12 +756,24 @@ private fun RoutineDrawerMenu(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
             )
 
+            val modules = state.effectiveModules
+            val plansSubtitle = buildList {
+                if (modules.projects) add("Projetos")
+                if (modules.habits) add("Hábitos")
+                if (modules.courses) add("Aulas")
+            }.joinToString(" · ").ifBlank { "Desativada" }
+
             DrawerNavRow(
                 label = "Planos",
-                subtitle = "Projetos · Hábitos · Aulas",
+                subtitle = plansSubtitle,
                 icon = RoutineIcons.projects(filled = selected == AppDestination.PLANS),
                 selected = selected == AppDestination.PLANS,
-                badge = if (activeProjectsCount > 0) "$activeProjectsCount" else null,
+                muted = !modules.anyPlanSubmoduleEnabled,
+                badge = when {
+                    !modules.anyPlanSubmoduleEnabled -> "Off"
+                    modules.projects && activeProjectsCount > 0 -> "$activeProjectsCount"
+                    else -> null
+                },
                 onClick = { onSelectDestination(AppDestination.PLANS) },
             )
 
@@ -615,7 +782,8 @@ private fun RoutineDrawerMenu(
                 subtitle = "Treinos e cargas",
                 icon = RoutineIcons.Dumbbell,
                 selected = selected == AppDestination.WORKOUTS,
-                badge = nextWorkoutBadge,
+                muted = !modules.workouts,
+                badge = if (modules.workouts) nextWorkoutBadge else "Off",
                 onClick = { onSelectDestination(AppDestination.WORKOUTS) },
             )
 
@@ -624,8 +792,27 @@ private fun RoutineDrawerMenu(
                 subtitle = "Ler · Ouvir · Assistir",
                 icon = RoutineIcons.lists(filled = selected == AppDestination.LISTS),
                 selected = selected == AppDestination.LISTS,
-                badge = if (activeListsCount > 0) "$activeListsCount" else null,
+                muted = !modules.lists,
+                badge = when {
+                    !modules.lists -> "Off"
+                    activeListsCount > 0 -> "$activeListsCount"
+                    else -> null
+                },
                 onClick = { onSelectDestination(AppDestination.LISTS) },
+            )
+
+            val hydrationBadge = state.hydration?.let { h ->
+                val pct = (h.progressFraction * 100f).toInt().coerceAtLeast(0)
+                "$pct%"
+            }
+            DrawerNavRow(
+                label = "Hidratação",
+                subtitle = "Água e lembretes",
+                icon = RoutineIcons.WaterDrop,
+                selected = selected == AppDestination.HYDRATION,
+                muted = !modules.hydration,
+                badge = if (modules.hydration) hydrationBadge else "Off",
+                onClick = { onSelectDestination(AppDestination.HYDRATION) },
             )
         }
 
@@ -651,6 +838,7 @@ private fun DrawerNavRow(
     icon: ImageVector,
     selected: Boolean,
     badge: String?,
+    muted: Boolean = false,
     onClick: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -662,6 +850,7 @@ private fun DrawerNavRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (muted && !selected) 0.55f else 1f)
             .clip(RoundedCornerShape(RoutineRadius.LG))
             .background(bg)
             .clickable(onClick = onClick)

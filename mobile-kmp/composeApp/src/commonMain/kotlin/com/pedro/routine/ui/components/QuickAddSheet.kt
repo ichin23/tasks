@@ -39,14 +39,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.width
+import com.pedro.routine.model.FeatureModules
 import com.pedro.routine.model.MediaKind
 import com.pedro.routine.model.Priority
 import com.pedro.routine.model.Project
 import com.pedro.routine.model.ProjectStatus
+import com.pedro.routine.model.QuickAddTab
 import com.pedro.routine.model.TimeBlock
 import com.pedro.routine.model.formatLocalTime
 import com.pedro.routine.model.parseTagsInput
 import com.pedro.routine.model.validateMediaFormInput
+import com.pedro.routine.model.visibleQuickAddTabs
 import com.pedro.routine.ui.screens.mediaKindAccent
 import com.pedro.routine.ui.screens.mediaKindIcon
 import com.pedro.routine.ui.screens.mediaKindOnAccent
@@ -64,6 +67,7 @@ import com.pedro.routine.ui.theme.tabularMono
 fun QuickAddSheet(
     projects: List<Project>,
     currentFocusBlock: TimeBlock?,
+    modules: FeatureModules = FeatureModules(),
     onDismiss: () -> Unit,
     onCreateTask: (projectId: String, title: String, minutes: Int) -> Unit,
     onCreateMediaItem: (kind: MediaKind, title: String, reason: String, url: String?, tags: List<String>) -> Unit = { _, _, _, _, _ -> },
@@ -72,6 +76,7 @@ fun QuickAddSheet(
     onCreateHabit: (String, Int, Int) -> Unit,
     onPickPdf: () -> Unit,
     onStartFocus: (TimeBlock) -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalRoutineColors.current
@@ -79,8 +84,12 @@ fun QuickAddSheet(
     val activeProjects = remember(projects) {
         projects.filter { it.status == ProjectStatus.ACTIVE }.sortedByDescending { it.priority.level }
     }
+    val visibleTabs = remember(modules, currentFocusBlock != null) {
+        visibleQuickAddTabs(modules, currentFocusBlock != null)
+    }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember(visibleTabs) { mutableIntStateOf(0) }
+    val activeTab = visibleTabs.getOrNull(selectedTab.coerceIn(0, (visibleTabs.size - 1).coerceAtLeast(0)))
 
     // Task state
     var selectedProjectId by remember(activeProjects) {
@@ -133,15 +142,49 @@ fun QuickAddSheet(
                 color = cs.onSurface,
             )
 
-            SegmentedPillTabs(
-                labels = listOf("Tarefa", "Lista", "Agente", "Mais"),
-                selectedIndex = selectedTab,
-                onSelect = { selectedTab = it },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (visibleTabs.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(RoutineRadius.LG))
+                        .background(cs.surfaceContainer)
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Nenhuma função de criação rápida está ativa",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = cs.onSurface,
+                    )
+                    Text(
+                        text = "Ative Projetos, Hábitos, Listas, Aulas ou Agente em Ajustes para usar o menu rápido.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    ExpressiveActionButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenSettings()
+                        },
+                        containerColor = cs.primary,
+                        contentColor = cs.onPrimary,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Abrir Ajustes", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            } else {
+                if (visibleTabs.size > 1) {
+                    SegmentedPillTabs(
+                        labels = visibleTabs.map { it.labelPt },
+                        selectedIndex = selectedTab.coerceIn(0, visibleTabs.lastIndex),
+                        onSelect = { selectedTab = it },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
 
-            when (selectedTab) {
-                0 -> {
+                when (activeTab) {
+                    QuickAddTab.TASK -> {
                     if (activeProjects.isEmpty()) {
                         Column(
                             modifier = Modifier
@@ -161,8 +204,11 @@ fun QuickAddSheet(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant,
                             )
-                            TextButton(onClick = { selectedTab = 3 }) {
-                                Text("Ir para Novo projeto")
+                            val moreIdx = visibleTabs.indexOf(QuickAddTab.MORE)
+                            if (moreIdx >= 0) {
+                                TextButton(onClick = { selectedTab = moreIdx }) {
+                                    Text("Ir para Novo projeto")
+                                }
                             }
                         }
                     } else {
@@ -266,7 +312,7 @@ fun QuickAddSheet(
                     }
                 }
 
-                1 -> {
+                QuickAddTab.LIST -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -381,7 +427,7 @@ fun QuickAddSheet(
                     }
                 }
 
-                2 -> {
+                QuickAddTab.AGENT -> {
                     OutlinedTextField(
                         value = agentPrompt,
                         onValueChange = { agentPrompt = it },
@@ -431,7 +477,7 @@ fun QuickAddSheet(
                     }
                 }
 
-                else -> {
+                QuickAddTab.MORE, null -> {
                     // Shortcut to launch Focus Mode on current/next block
                     if (currentFocusBlock != null) {
                         val spec = blockColorSpec(currentFocusBlock.kind)
@@ -471,109 +517,116 @@ fun QuickAddSheet(
                     }
 
                     // Inline New Project
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(RoutineRadius.LG))
-                            .background(cs.surfaceContainer)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text("Novo projeto", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-                        OutlinedTextField(
-                            value = projectName,
-                            onValueChange = { projectName = it },
-                            label = { Text("Nome (ex.: TCC)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        ConnectedPrioritySelector(selected = projectPriority, onSelect = { projectPriority = it })
-                        ExpressiveActionButton(
-                            onClick = {
-                                onCreateProject(projectName.trim(), projectPriority)
-                                onDismiss()
-                            },
-                            enabled = projectName.isNotBlank(),
-                            modifier = Modifier.fillMaxWidth(),
+                    if (modules.projects) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(RoutineRadius.LG))
+                                .background(cs.surfaceContainer)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text("Criar projeto", style = MaterialTheme.typography.labelLarge)
+                            Text("Novo projeto", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                            OutlinedTextField(
+                                value = projectName,
+                                onValueChange = { projectName = it },
+                                label = { Text("Nome (ex.: TCC)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            ConnectedPrioritySelector(selected = projectPriority, onSelect = { projectPriority = it })
+                            ExpressiveActionButton(
+                                onClick = {
+                                    onCreateProject(projectName.trim(), projectPriority)
+                                    onDismiss()
+                                },
+                                enabled = projectName.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Criar projeto", style = MaterialTheme.typography.labelLarge)
+                            }
                         }
                     }
 
                     // Inline New Habit
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(RoutineRadius.LG))
-                            .background(cs.surfaceContainer)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text("Novo hábito flexível", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-                        OutlinedTextField(
-                            value = habitName,
-                            onValueChange = { habitName = it },
-                            label = { Text("Hábito (ex.: Academia)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = habitMinutes,
-                                onValueChange = { habitMinutes = it.filter(Char::isDigit) },
-                                label = { Text("Minutos") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                            OutlinedTextField(
-                                value = habitTarget,
-                                onValueChange = { habitTarget = it.filter(Char::isDigit) },
-                                label = { Text("Vezes/sem") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        ExpressiveActionButton(
-                            onClick = {
-                                onCreateHabit(
-                                    habitName.trim(),
-                                    habitMinutes.toIntOrNull() ?: 60,
-                                    habitTarget.toIntOrNull() ?: 3,
-                                )
-                                onDismiss()
-                            },
-                            enabled = habitName.isNotBlank(),
-                            containerColor = cs.secondary,
-                            contentColor = cs.onSecondary,
-                            modifier = Modifier.fillMaxWidth(),
+                    if (modules.habits) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(RoutineRadius.LG))
+                                .background(cs.surfaceContainer)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text("Salvar hábito", style = MaterialTheme.typography.labelLarge)
+                            Text("Novo hábito flexível", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                            OutlinedTextField(
+                                value = habitName,
+                                onValueChange = { habitName = it },
+                                label = { Text("Hábito (ex.: Academia)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = habitMinutes,
+                                    onValueChange = { habitMinutes = it.filter(Char::isDigit) },
+                                    label = { Text("Minutos") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedTextField(
+                                    value = habitTarget,
+                                    onValueChange = { habitTarget = it.filter(Char::isDigit) },
+                                    label = { Text("Vezes/sem") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            ExpressiveActionButton(
+                                onClick = {
+                                    onCreateHabit(
+                                        habitName.trim(),
+                                        habitMinutes.toIntOrNull() ?: 60,
+                                        habitTarget.toIntOrNull() ?: 3,
+                                    )
+                                    onDismiss()
+                                },
+                                enabled = habitName.isNotBlank(),
+                                containerColor = cs.secondary,
+                                contentColor = cs.onSecondary,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Salvar hábito", style = MaterialTheme.typography.labelLarge)
+                            }
                         }
                     }
 
                     // Direct PDF import tile
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(RoutineRadius.LG))
-                            .background(cs.surfaceContainer)
-                            .clickable {
-                                onDismiss()
-                                onPickPdf()
+                    if (modules.courses) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(RoutineRadius.LG))
+                                .background(cs.surfaceContainer)
+                                .clickable {
+                                    onDismiss()
+                                    onPickPdf()
+                                }
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(RoutineIcons.Upload, contentDescription = null, tint = cs.tertiary, modifier = Modifier.size(20.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Importar grade de aulas (PDF)", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                                Text("Extrai matérias, horários e margem de faltas", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                             }
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(RoutineIcons.Upload, contentDescription = null, tint = cs.tertiary, modifier = Modifier.size(20.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Importar grade de aulas (PDF)", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-                            Text("Extrai matérias, horários e margem de faltas", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                         }
                     }
 
                     Spacer(Modifier.height(4.dp))
                 }
+            }
             }
         }
     }

@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use chrono::{FixedOffset, Utc};
 use routine_core::api::{ScheduleOverview, SseEvent};
+use routine_core::settings::{AppSettings, UpdateAppSettingsRequest};
 use routine_core::{
     BlockStatus, ChangeSet, ParsedTimetable, PendingProposal, ProposalKind, ProposalPayload,
     ProposalStatus, SchedulerInput, SchedulerOutput, schedule_horizon,
@@ -47,6 +48,32 @@ impl RoutineService {
             pending_proposals: self.db.list_pending_proposals().await?,
             recent_changesets: self.db.list_recent_changesets(10).await?,
         })
+    }
+
+    pub async fn app_settings(&self) -> Result<AppSettings> {
+        self.db.get_app_settings().await
+    }
+
+    pub async fn update_app_settings(
+        &self,
+        req: UpdateAppSettingsRequest,
+    ) -> Result<AppSettings> {
+        let updated = self.db.update_app_settings(&req).await?;
+        self.emit(SseEvent::SettingsUpdated {
+            settings: updated.clone(),
+        });
+        Ok(updated)
+    }
+
+    pub async fn maybe_auto_reschedule(
+        &self,
+        source: &str,
+        horizon_days: u32,
+    ) -> Result<Option<(ChangeSet, Option<PendingProposal>, SchedulerOutput)>> {
+        if !self.db.get_app_settings().await?.auto_reschedule_enabled {
+            return Ok(None);
+        }
+        Ok(Some(self.reschedule(source, horizon_days).await?))
     }
 
     pub async fn reschedule(
@@ -208,11 +235,14 @@ impl RoutineService {
                     approved: true,
                 });
 
-                let (_, _, out) = self.reschedule(source, 14).await?;
+                let summary = match self.maybe_auto_reschedule(source, 14).await? {
+                    Some((_, _, out)) => out.summary_pt,
+                    None => "Reorganização automática desativada — use Replanejar quando quiser atualizar a agenda.".to_string(),
+                };
                 format!(
                     "Dispensa aprovada para {} aula(s) e faltas registradas. {}",
                     candidates.len(),
-                    out.summary_pt
+                    summary
                 )
             }
             ProposalPayload::PdfImport { timetable } => {
@@ -226,10 +256,13 @@ impl RoutineService {
                     approved: true,
                 });
 
-                let (_, _, out) = self.reschedule(source, 14).await?;
+                let summary = match self.maybe_auto_reschedule(source, 14).await? {
+                    Some((_, _, out)) => out.summary_pt,
+                    None => "Reorganização automática desativada — use Replanejar quando quiser encaixar as aulas na agenda.".to_string(),
+                };
                 format!(
                     "Importei {} disciplina(s) do PDF para sua grade! {}",
-                    count, out.summary_pt
+                    count, summary
                 )
             }
             ProposalPayload::MajorReschedule { description } => {

@@ -330,6 +330,31 @@ impl PersonalAgent {
             return Ok(Some((reply, None)));
         }
 
+        if matches!(lower.as_str(), "agua" | "água" | "/agua" | "/água") {
+            let status = self.service.hydration_status().await?;
+            let pct = (status.progress_fraction * 100.0).round() as u32;
+            let streak_note = if status.current_streak_days > 0 {
+                format!(" · sequência de {} dia(s)", status.current_streak_days)
+            } else {
+                String::new()
+            };
+            let reply = if status.goal_reached {
+                format!(
+                    "💧 Meta de hidratação batida! {} / {} ml ({}%){streak_note}.",
+                    status.today_total_ml, status.settings.daily_goal_ml, pct
+                )
+            } else {
+                format!(
+                    "💧 Hidratação hoje: {} / {} ml ({}%) — faltam {} ml{streak_note}.",
+                    status.today_total_ml,
+                    status.settings.daily_goal_ml,
+                    pct,
+                    status.remaining_ml
+                )
+            };
+            return Ok(Some((reply, None)));
+        }
+
         if matches!(lower.as_str(), "ajuda" | "help" | "/ajuda" | "/help") {
             let reply = "⚡ Comandos rápidos (custo zero, sem IA):\n• hoje — agenda do dia\n• semana — próximos 7 dias\n• faltas — saldo de faltas por matéria\n• projetos — projetos e hábitos flexíveis\n• listas — fila de itens para ler, ouvir e assistir\n• replanejar — recalcula sua agenda agora\n• desfazer — reverte o último replanejamento\n• sim / não — aprova ou rejeita proposta pendente\n\nPara pedidos livres, recomendações da sua lista ou quebrar projetos, mande uma frase normal ou conecte o Claude / ChatGPT / Gemini via MCP.";
             return Ok(Some((reply.to_string(), None)));
@@ -496,14 +521,49 @@ impl PersonalAgent {
             })
             .collect();
 
+        let app_settings = self.service.app_settings().await.unwrap_or_default();
+        let auto_reschedule_note = if app_settings.auto_reschedule_enabled {
+            "Reorganização automática da agenda: ATIVADA (você pode chamar `reschedule_horizon` após mutações flexíveis)."
+        } else {
+            "Reorganização automática da agenda: DESATIVADA pelo usuário. NÃO chame `reschedule_horizon` automaticamente após criar/editar tarefas, hábitos ou eventos — só chame se o usuário pedir explicitamente para reorganizar/replanejar a agenda."
+        };
+        let rule1_tail = if app_settings.auto_reschedule_enabled {
+            "progresso/atrasos e recalcular a agenda (`reschedule_horizon`)."
+        } else {
+            "e progresso/atrasos (só chame `reschedule_horizon` se o usuário pedir explicitamente para replanejar)."
+        };
+        let rule5_tail = if app_settings.auto_reschedule_enabled {
+            "usando `create_tasks_batch`, e chame `reschedule_horizon`."
+        } else {
+            "usando `create_tasks_batch` (não chame `reschedule_horizon` sem pedido explícito)."
+        };
+        let rule7_text = if app_settings.auto_reschedule_enabled {
+            "Reajustes normais de tarefas flexíveis são aplicados automaticamente via `reschedule_horizon` (sempre respeitando blocos fixos/travados). Informe brevemente o que mudou e lembre que ele pode responder \"desfazer\" para reverter."
+        } else {
+            "A reorganização automática está desativada: salve as alterações pedidas sem chamar `reschedule_horizon` e só reorganize a agenda quando o usuário pedir explicitamente."
+        };
+        let disabled_modules = app_settings.modules.disabled_labels_pt();
+        let disabled_modules_note = if disabled_modules.is_empty() {
+            "Módulos desativados: nenhum (todos ativos).".to_string()
+        } else {
+            format!(
+                "Módulos desativados pelo usuário no app: {} (evite sugerir ou cobrar uso dessas funções, salvo pedido explícito).",
+                disabled_modules.join(", ")
+            )
+        };
+
         Ok(format!(
             r#"Você é o agente pessoal de rotina, agenda e projetos do Pedro.
 Responda sempre em português do Brasil, de forma direta, objetiva e amigável (adequada tanto para WhatsApp quanto para o app desktop/mobile).
 
 Data/hora local atual: {} (UTC offset: {} minutos).
 
+PREFERÊNCIAS DO USUÁRIO:
+- {}
+- {}
+
 REGRAS DE AUTONOMIA E COMPORTAMENTO:
-1. Sempre use as ferramentas (tools) para criar/alterar projetos, tarefas, hábitos (como academia), rotinas fixas (trabalho/sono/almoço), progresso/atrasos e recalcular a agenda (`reschedule_horizon`).
+1. Sempre use as ferramentas (tools) para criar/alterar projetos, tarefas, hábitos (como academia), rotinas fixas (trabalho/sono/almoço), {}
 2. ATENÇÃO À CONVENÇÃO DE DIAS DA SEMANA (`weekday` / `weekdays`) em TODAS as ferramentas:
    0 = Segunda-feira, 1 = Terça-feira, 2 = Quarta-feira, 3 = Quinta-feira, 4 = Sexta-feira, 5 = Sábado, 6 = Domingo.
    Exemplo: Segunda a Sexta é SEMPRE [0, 1, 2, 3, 4] (NUNCA [1, 2, 3, 4, 5]). Domingo é 6 (NUNCA 0).
@@ -512,9 +572,9 @@ REGRAS DE AUTONOMIA E COMPORTAMENTO:
    - Se o usuário marcar um compromisso com DATA E HORA ESPECÍFICAS que NÃO pode ser movido nem recalculado (ex.: reunião amanhã às 14h, consulta médica, entrevista, apresentação, prova, evento, ou "fazer X na quarta das 15h às 16h"), use OBRIGATORIAMENTE `schedule_fixed_event` (NUNCA `create_tasks_batch`!). `schedule_fixed_event` cria um bloco travado (`is_locked=true`) na data e horário exatos que o motor NUNCA move.
    - Use `create_tasks_batch` APENAS para tarefas flexíveis que têm estimativa e prazo limite (`deadline_at`) e podem ser encaixadas automaticamente pelo motor nos melhores horários livres (ex.: etapas do TCC).
    - Se uma reunião/evento tiver sido criado por engano como tarefa flexível, remova a tarefa com `delete_task` e recrie com `schedule_fixed_event`.
-5. Quando o usuário pedir para dividir um projeto grande (ex: TCC), crie o projeto se não existir, quebre em etapas concretas com estimativas realistas em minutos e dependências lógicas usando `create_tasks_batch`, e chame `reschedule_horizon`.
+5. Quando o usuário pedir para dividir um projeto grande (ex: TCC), crie o projeto se não existir, quebre em etapas concretas com estimativas realistas em minutos e dependências lógicas {}
 6. Para atividades recorrentes sem data de término (como academia, leitura, inglês), use `upsert_recurring_habit` (NÃO crie um projeto finito).
-7. Reajustes normais de tarefas flexíveis são aplicados automaticamente via `reschedule_horizon` (sempre respeitando blocos fixos/travados). Informe brevemente o que mudou e lembre que ele pode responder "desfazer" para reverter.
+7. {}
 8. NUNCA marque falta em aula sozinho. Se `reschedule_horizon` retornar uma proposta pendente de dispensa de aula (`class_skip`), apresente claramente as informações de saldo de faltas e peça confirmação ("sim" / "não").
 9. Para perguntas sobre ficha de academia, próximo treino da fila ou evolução de carga em um exercício, use `get_workout_status` e `get_exercise_history`.
 10. Para salvar, consultar, atualizar ou recomendar livros, artigos, podcasts, vídeos, filmes ou músicas que o Pedro quer ler, ouvir ou assistir, use `add_media_item`, `list_media_items`, `update_media_item` e `delete_media_item`. SEMPRE registre um `reason` claro explicando por que o item foi adicionado. Quando ele pedir uma recomendação sobre um tema/questão (ex.: "quero um livro sobre X"), chame `list_media_items` filtrando apenas por `kind` (se especificado) e SEM `query` estreito, para enxergar todos os itens ativos e recomendar semanticamente comparando os motivos (`reason`).
@@ -544,6 +604,11 @@ Propostas pendentes de aprovação:
 {}"#,
             local_now.format("%Y-%m-%d %H:%M (%A)"),
             self.service.config.local_tz_offset_minutes,
+            auto_reschedule_note,
+            disabled_modules_note,
+            rule1_tail,
+            rule5_tail,
+            rule7_text,
             media_counts.total_active,
             media_counts.in_progress,
             media_counts.active_read,
@@ -557,6 +622,10 @@ Propostas pendentes de aprovação:
             join_or_none(&upcoming_blocks_summary),
             join_or_none(&proposals_summary),
         ))
+    }
+
+    pub async fn build_system_prompt_for_test(&self) -> Result<String> {
+        self.build_system_prompt().await
     }
 
     pub async fn execute_tool_value(
@@ -754,28 +823,48 @@ Propostas pendentes de aprovação:
                     active: true,
                 };
                 self.service.db.upsert_fixed_routine(&routine).await?;
-                let (cs, proposal, out) = self.service.reschedule(source, 14).await?;
+                let (cs_id, proposal, summary_pt, auto_rescheduled) =
+                    match self.service.maybe_auto_reschedule(source, 14).await? {
+                        Some((cs, prop, out)) => (Some(cs.id), prop, out.summary_pt, true),
+                        None => (
+                            None,
+                            None,
+                            "Rotina fixa salva (reorganização automática desativada).".to_string(),
+                            false,
+                        ),
+                    };
                 Ok((
                     json!({
                         "fixed_routine": routine,
-                        "changeset_id": cs.id,
-                        "summary_pt": out.summary_pt,
-                        "pending_proposal": proposal
+                        "changeset_id": cs_id,
+                        "summary_pt": summary_pt,
+                        "pending_proposal": proposal,
+                        "auto_rescheduled": auto_rescheduled
                     }),
-                    Some(cs.id),
+                    cs_id,
                 ))
             }
             "delete_fixed_routine" => {
                 let routine_id = parse_uuid_arg(args, "routine_id")?;
                 let deleted = self.service.db.delete_fixed_routine(routine_id).await?;
-                let (cs, _, out) = self.service.reschedule(source, 14).await?;
+                let (cs_id, summary_pt, auto_rescheduled) =
+                    match self.service.maybe_auto_reschedule(source, 14).await? {
+                        Some((cs, _, out)) => (Some(cs.id), out.summary_pt, true),
+                        None => (
+                            None,
+                            "Rotina fixa removida (reorganização automática desativada)."
+                                .to_string(),
+                            false,
+                        ),
+                    };
                 Ok((
                     json!({
                         "deleted": deleted,
-                        "changeset_id": cs.id,
-                        "summary_pt": out.summary_pt
+                        "changeset_id": cs_id,
+                        "summary_pt": summary_pt,
+                        "auto_rescheduled": auto_rescheduled
                     }),
-                    Some(cs.id),
+                    cs_id,
                 ))
             }
             "update_course_sessions" => {
@@ -811,29 +900,49 @@ Propostas pendentes de aprovação:
                     .db
                     .replace_course_sessions(course_id, &sessions)
                     .await?;
-                let (cs, proposal, out) = self.service.reschedule(source, 14).await?;
+                let (cs_id, proposal, summary_pt, auto_rescheduled) =
+                    match self.service.maybe_auto_reschedule(source, 14).await? {
+                        Some((cs, prop, out)) => (Some(cs.id), prop, out.summary_pt, true),
+                        None => (
+                            None,
+                            None,
+                            "Horários da disciplina atualizados (reorganização automática desativada)."
+                                .to_string(),
+                            false,
+                        ),
+                    };
                 Ok((
                     json!({
                         "course_id": course_id,
                         "sessions_count": sessions.len(),
-                        "changeset_id": cs.id,
-                        "summary_pt": out.summary_pt,
-                        "pending_proposal": proposal
+                        "changeset_id": cs_id,
+                        "summary_pt": summary_pt,
+                        "pending_proposal": proposal,
+                        "auto_rescheduled": auto_rescheduled
                     }),
-                    Some(cs.id),
+                    cs_id,
                 ))
             }
             "delete_course" => {
                 let course_id = parse_uuid_arg(args, "course_id")?;
                 let deleted = self.service.db.delete_course(course_id).await?;
-                let (cs, _, out) = self.service.reschedule(source, 14).await?;
+                let (cs_id, summary_pt, auto_rescheduled) =
+                    match self.service.maybe_auto_reschedule(source, 14).await? {
+                        Some((cs, _, out)) => (Some(cs.id), out.summary_pt, true),
+                        None => (
+                            None,
+                            "Disciplina removida (reorganização automática desativada).".to_string(),
+                            false,
+                        ),
+                    };
                 Ok((
                     json!({
                         "deleted": deleted,
-                        "changeset_id": cs.id,
-                        "summary_pt": out.summary_pt
+                        "changeset_id": cs_id,
+                        "summary_pt": summary_pt,
+                        "auto_rescheduled": auto_rescheduled
                     }),
-                    Some(cs.id),
+                    cs_id,
                 ))
             }
             "lock_class_block" => {
@@ -911,7 +1020,17 @@ Propostas pendentes de aprovação:
                     status: BlockStatus::Planned,
                 };
                 self.service.db.insert_time_block(&block).await?;
-                let (cs, proposal, out) = self.service.reschedule(source, 14).await?;
+                let (cs_id, proposal, summary_pt, auto_rescheduled) =
+                    match self.service.maybe_auto_reschedule(source, 14).await? {
+                        Some((cs, prop, out)) => (Some(cs.id), prop, out.summary_pt, true),
+                        None => (
+                            None,
+                            None,
+                            "Compromisso fixo salvo (reorganização automática desativada)."
+                                .to_string(),
+                            false,
+                        ),
+                    };
                 let wd = start_local.weekday().num_days_from_monday() as u8;
                 Ok((
                     json!({
@@ -925,37 +1044,57 @@ Propostas pendentes de aprovação:
                             "end_local": end_local.format("%H:%M").to_string(),
                             "is_locked": true
                         },
-                        "changeset_id": cs.id,
-                        "summary_pt": out.summary_pt,
-                        "pending_proposal": proposal
+                        "changeset_id": cs_id,
+                        "summary_pt": summary_pt,
+                        "pending_proposal": proposal,
+                        "auto_rescheduled": auto_rescheduled
                     }),
-                    Some(cs.id),
+                    cs_id,
                 ))
             }
             "delete_fixed_event" => {
                 let block_id = parse_uuid_arg(args, "block_id")?;
                 let deleted = self.service.db.delete_time_block(block_id).await?;
-                let (cs, _, out) = self.service.reschedule(source, 14).await?;
+                let (cs_id, summary_pt, auto_rescheduled) =
+                    match self.service.maybe_auto_reschedule(source, 14).await? {
+                        Some((cs, _, out)) => (Some(cs.id), out.summary_pt, true),
+                        None => (
+                            None,
+                            "Compromisso removido (reorganização automática desativada)."
+                                .to_string(),
+                            false,
+                        ),
+                    };
                 Ok((
                     json!({
                         "deleted": deleted,
-                        "changeset_id": cs.id,
-                        "summary_pt": out.summary_pt
+                        "changeset_id": cs_id,
+                        "summary_pt": summary_pt,
+                        "auto_rescheduled": auto_rescheduled
                     }),
-                    Some(cs.id),
+                    cs_id,
                 ))
             }
             "delete_task" => {
                 let task_id = parse_uuid_arg(args, "task_id")?;
                 let deleted = self.service.db.delete_task(task_id).await?;
-                let (cs, _, out) = self.service.reschedule(source, 14).await?;
+                let (cs_id, summary_pt, auto_rescheduled) =
+                    match self.service.maybe_auto_reschedule(source, 14).await? {
+                        Some((cs, _, out)) => (Some(cs.id), out.summary_pt, true),
+                        None => (
+                            None,
+                            "Tarefa removida (reorganização automática desativada).".to_string(),
+                            false,
+                        ),
+                    };
                 Ok((
                     json!({
                         "deleted": deleted,
-                        "changeset_id": cs.id,
-                        "summary_pt": out.summary_pt
+                        "changeset_id": cs_id,
+                        "summary_pt": summary_pt,
+                        "auto_rescheduled": auto_rescheduled
                     }),
-                    Some(cs.id),
+                    cs_id,
                 ))
             }
             "reschedule_horizon" => {
@@ -1089,15 +1228,25 @@ Propostas pendentes de aprovação:
                 let auto_confirm = args["auto_confirm"].as_bool().unwrap_or(false);
                 if auto_confirm {
                     let count = self.service.db.import_timetable(&timetable).await?;
-                    let (cs, proposal, out) = self.service.reschedule(source, 14).await?;
+                    let (cs_id, proposal, summary_pt, auto_rescheduled) =
+                        match self.service.maybe_auto_reschedule(source, 14).await? {
+                            Some((cs, prop, out)) => (Some(cs.id), prop, out.summary_pt, true),
+                            None => (
+                                None,
+                                None,
+                                "Grade importada (reorganização automática desativada).".to_string(),
+                                false,
+                            ),
+                        };
                     Ok((
                         json!({
                             "imported_courses": count,
-                            "changeset_id": cs.id,
-                            "summary_pt": out.summary_pt,
-                            "pending_proposal": proposal
+                            "changeset_id": cs_id,
+                            "summary_pt": summary_pt,
+                            "pending_proposal": proposal,
+                            "auto_rescheduled": auto_rescheduled
                         }),
-                        Some(cs.id),
+                        cs_id,
                     ))
                 } else {
                     let prop = self.service.create_pdf_import_proposal(timetable).await?;
@@ -1276,6 +1425,67 @@ Propostas pendentes de aprovação:
                 let item_id = parse_uuid_arg(args, "item_id")?;
                 let deleted = self.service.delete_media_item(item_id).await?;
                 Ok((json!({ "deleted": deleted }), None))
+            }
+            "get_hydration_status" => {
+                let status = self.service.hydration_status().await?;
+                Ok((serde_json::to_value(status)?, None))
+            }
+            "log_water" => {
+                let amount_ml = args
+                    .get("amount_ml")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32)
+                    .ok_or_else(|| anyhow::anyhow!("campo obrigatório ausente: amount_ml"))?;
+                let note = args.get("note").and_then(|v| v.as_str()).map(String::from);
+                let status = self
+                    .service
+                    .log_water(routine_core::hydration::LogWaterRequest {
+                        amount_ml,
+                        note,
+                        logged_at: None,
+                    })
+                    .await?;
+                Ok((serde_json::to_value(status)?, None))
+            }
+            "update_hydration_settings" => {
+                let enabled = args.get("enabled").and_then(|v| v.as_bool());
+                let daily_goal_ml = args
+                    .get("daily_goal_ml")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32);
+                let default_cup_ml = args
+                    .get("default_cup_ml")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32);
+                let reminder_interval_minutes = args
+                    .get("reminder_interval_minutes")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32);
+                let active_start_minute = args
+                    .get("active_start_hhmm")
+                    .and_then(|v| v.as_str())
+                    .and_then(parse_hhmm);
+                let active_end_minute = args
+                    .get("active_end_hhmm")
+                    .and_then(|v| v.as_str())
+                    .and_then(parse_hhmm);
+                let respect_sleep_blocks =
+                    args.get("respect_sleep_blocks").and_then(|v| v.as_bool());
+                let status = self
+                    .service
+                    .update_hydration_settings(
+                        routine_core::hydration::UpdateHydrationSettingsRequest {
+                            enabled,
+                            daily_goal_ml,
+                            default_cup_ml,
+                            reminder_interval_minutes,
+                            active_start_minute,
+                            active_end_minute,
+                            respect_sleep_blocks,
+                        },
+                    )
+                    .await?;
+                Ok((serde_json::to_value(status)?, None))
             }
             other => anyhow::bail!("ferramenta desconhecida: {other}"),
         }
@@ -1771,6 +1981,42 @@ pub fn build_tool_specs() -> Vec<ToolSpec> {
                     "item_id": { "type": "string", "description": "UUID do item" }
                 },
                 "required": ["item_id"]
+            }),
+        },
+        ToolSpec {
+            name: "get_hydration_status".into(),
+            description: "Consulta o status de hidratação de hoje (ml consumidos, meta diária, sequência de dias, próximo lembrete e histórico recente).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        ToolSpec {
+            name: "log_water".into(),
+            description: "Registra consumo de água em mililitros (ml) e retorna o novo status de hidratação.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "amount_ml": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "Quantidade bebida em ml (ex.: 250, 350, 500)" },
+                    "note": { "type": "string", "description": "Nota opcional" }
+                },
+                "required": ["amount_ml"]
+            }),
+        },
+        ToolSpec {
+            name: "update_hydration_settings".into(),
+            description: "Atualiza configurações dos lembretes de água (ativar/desativar, meta diária em ml, copo padrão, intervalo em minutos, janela ativa e respeito aos blocos de sono).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "enabled": { "type": "boolean" },
+                    "daily_goal_ml": { "type": "integer", "minimum": 500, "maximum": 10000 },
+                    "default_cup_ml": { "type": "integer", "minimum": 50, "maximum": 2000 },
+                    "reminder_interval_minutes": { "type": "integer", "minimum": 15, "maximum": 480 },
+                    "active_start_hhmm": { "type": "string", "description": "Início da janela ativa (HH:MM, ex.: 08:00)" },
+                    "active_end_hhmm": { "type": "string", "description": "Fim da janela ativa (HH:MM, ex.: 22:00)" },
+                    "respect_sleep_blocks": { "type": "boolean" }
+                }
             }),
         },
     ]
