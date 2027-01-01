@@ -123,6 +123,8 @@ fun RoutineApp(
     platformBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
     openQuickAddRequestId: Int = 0,
     openHydrationRequestId: Int = 0,
+    googleOAuthReturnId: Int = 0,
+    onOpenExternalUrl: (String) -> Unit = {},
     pushUiState: UnifiedPushUiState? = null,
     onToggleUnifiedPush: (Boolean) -> Unit = {},
     onSendTestPush: () -> Unit = {},
@@ -624,9 +626,26 @@ fun RoutineApp(
                 WelcomeOnboardingScreen(
                     state = state,
                     canDismiss = state.config.onboardingCompleted,
+                    googleOAuthReturnId = googleOAuthReturnId,
                     onDismiss = { showOnboarding = false },
                     onPreviewDarkTheme = { store.setDarkTheme(it) },
                     onProbeConnection = { url, tok -> store.probeOnboardingConnection(url, tok) },
+                    onRefreshGoogleStatus = { url, tok ->
+                        store.refreshGoogleCalendarStatus(url, tok)
+                    },
+                    onConnectGoogleCalendar = { url, tok ->
+                        store.requestGoogleAuthUrl(url, tok) { authUrl ->
+                            onOpenExternalUrl(authUrl)
+                        }
+                    },
+                    onSaveGooglePreferences = { url, tok, req, syncAfter ->
+                        store.updateGoogleCalendarSettings(
+                            req = req,
+                            syncAfter = syncAfter,
+                            serverUrlOverride = url,
+                            authTokenOverride = tok,
+                        )
+                    },
                     onComplete = { url, tok, dark, hideSleep, autoResched, selectedMods ->
                         showOnboarding = false
                         store.completeOnboarding(

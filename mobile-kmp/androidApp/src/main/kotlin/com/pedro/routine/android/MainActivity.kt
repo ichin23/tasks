@@ -45,6 +45,8 @@ class MainActivity : ComponentActivity() {
     private var pendingPdfHint: String? = null
     private var openQuickAddRequestId by mutableIntStateOf(0)
     private var openHydrationRequestId by mutableIntStateOf(0)
+    private var googleOAuthReturnId by mutableIntStateOf(0)
+    private var pendingGoogleOAuthError: String? = null
     private var hasNotifPermission by mutableStateOf(true)
     private var isTestingPush by mutableStateOf(false)
     private var pendingEnableUnifiedPush = false
@@ -79,6 +81,10 @@ class MainActivity : ComponentActivity() {
 
         val storage = AndroidConfigStorage(applicationContext)
         store = RoutineStore(storage = storage, scope = appScope)
+        pendingGoogleOAuthError?.let { err ->
+            store.showError(err)
+            pendingGoogleOAuthError = null
+        }
         val widgetCache = SharedPrefsWidgetCacheStore(applicationContext)
         LinityNotificationHelper.ensureChannels(applicationContext)
         UnifiedPushStateBus.refreshFrom(applicationContext)
@@ -167,6 +173,14 @@ class MainActivity : ComponentActivity() {
                 },
                 openQuickAddRequestId = openQuickAddRequestId,
                 openHydrationRequestId = openHydrationRequestId,
+                googleOAuthReturnId = googleOAuthReturnId,
+                onOpenExternalUrl = { url ->
+                    runCatching {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }.onFailure {
+                        store.showError("Nenhum navegador encontrado para abrir o login do Google.")
+                    }
+                },
                 pushUiState = pushUiState,
                 onToggleUnifiedPush = { enable ->
                     if (enable) {
@@ -240,6 +254,30 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_OPEN_HYDRATION, false) == true) {
             intent.removeExtra(EXTRA_OPEN_HYDRATION)
             openHydrationRequestId++
+        }
+        val data = intent?.data
+        if (data != null &&
+            data.scheme == "linity" &&
+            data.host == "oauth" &&
+            data.path?.startsWith("/google") == true
+        ) {
+            val status = data.getQueryParameter("status")
+            val reason = data.getQueryParameter("reason")
+            intent.data = null
+            googleOAuthReturnId++
+            if (status == "error") {
+                val msg = "Conexão com Google Agenda falhou: ${reason ?: "cancelada pelo usuário"}."
+                if (::store.isInitialized) {
+                    store.showError(msg)
+                } else {
+                    pendingGoogleOAuthError = msg
+                }
+            } else if (::store.isInitialized) {
+                store.refreshGoogleCalendarStatus()
+                if (store.state.value.config.isConfigured) {
+                    store.refreshAll()
+                }
+            }
         }
     }
 

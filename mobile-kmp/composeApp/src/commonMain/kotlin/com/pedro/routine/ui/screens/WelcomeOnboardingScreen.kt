@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +38,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,7 +55,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pedro.routine.model.AppModule
 import com.pedro.routine.model.FeatureModules
+import com.pedro.routine.model.GoogleCalendarStatus
+import com.pedro.routine.model.GooglePushMode
 import com.pedro.routine.model.OnboardingProbeResult
+import com.pedro.routine.model.UpdateGoogleCalendarSettingsRequest
+import com.pedro.routine.model.pullableCalendars
 import com.pedro.routine.model.resolveOnboardingSubmitCredentials
 import com.pedro.routine.state.RoutineUiState
 import com.pedro.routine.ui.components.appModuleIcon
@@ -73,9 +79,18 @@ import kotlinx.coroutines.launch
 fun WelcomeOnboardingScreen(
     state: RoutineUiState,
     canDismiss: Boolean,
+    googleOAuthReturnId: Int = 0,
     onDismiss: () -> Unit,
     onPreviewDarkTheme: (Boolean) -> Unit,
     onProbeConnection: suspend (serverUrl: String, authToken: String) -> OnboardingProbeResult,
+    onRefreshGoogleStatus: (serverUrl: String, authToken: String) -> Unit = { _, _ -> },
+    onConnectGoogleCalendar: (serverUrl: String, authToken: String) -> Unit = { _, _ -> },
+    onSaveGooglePreferences: (
+        serverUrl: String,
+        authToken: String,
+        req: UpdateGoogleCalendarSettingsRequest,
+        syncAfter: Boolean,
+    ) -> Unit = { _, _, _, _ -> },
     onComplete: (
         serverUrl: String,
         authToken: String,
@@ -107,6 +122,42 @@ fun WelcomeOnboardingScreen(
     var autoReschedule by remember { mutableStateOf(state.effectiveAutoReschedule) }
     var hideSleepInWeek by remember { mutableStateOf(state.config.hideSleepInWeek) }
     var userEditedPreferences by remember { mutableStateOf(false) }
+
+    // Google Calendar draft preferences synced from server once connected
+    val gcalStatus = state.googleCalendarStatus
+    var gcalDraftInitialized by remember { mutableStateOf(false) }
+    var gcalSelectedPullIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var gcalPushMode by remember { mutableStateOf(GooglePushMode.SINGLE_CALENDAR) }
+    var gcalPushTasks by remember { mutableStateOf(true) }
+    var gcalPushCourses by remember { mutableStateOf(true) }
+    var gcalPushHabits by remember { mutableStateOf(true) }
+    var gcalPushFixed by remember { mutableStateOf(true) }
+    var gcalPushSleep by remember { mutableStateOf(false) }
+
+    LaunchedEffect(step, googleOAuthReturnId) {
+        if (step == 3 && !skippedServerSetup && serverUrl.isNotBlank() && authToken.isNotBlank()) {
+            onRefreshGoogleStatus(serverUrl, authToken)
+        }
+    }
+
+    LaunchedEffect(gcalStatus?.connected, gcalStatus?.calendars) {
+        if (gcalStatus != null && gcalStatus.connected && !gcalDraftInitialized) {
+            val pullable = gcalStatus.calendars.pullableCalendars()
+            val enabledIds = pullable.filter { it.pullEnabled }.map { it.calendarId }.toSet()
+            gcalSelectedPullIds = enabledIds.ifEmpty {
+                pullable.filter { it.isPrimary }.map { it.calendarId }.toSet()
+            }
+            gcalPushMode = gcalStatus.settings.pushMode
+            gcalPushTasks = gcalStatus.settings.pushTasks
+            gcalPushCourses = gcalStatus.settings.pushCourses
+            gcalPushHabits = gcalStatus.settings.pushHabits
+            gcalPushFixed = gcalStatus.settings.pushFixed
+            gcalPushSleep = gcalStatus.settings.pushSleep
+            gcalDraftInitialized = true
+        } else if (gcalStatus == null || !gcalStatus.connected) {
+            gcalDraftInitialized = false
+        }
+    }
 
     fun currentCredsKey(): String = "${serverUrl.trim().trimEnd('/')}|${authToken.trim()}"
 
@@ -176,7 +227,7 @@ fun WelcomeOnboardingScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "${step + 1} / 4",
+                        text = "${step + 1} / 5",
                         style = MaterialTheme.typography.labelMedium.tabularMono(ext.monoFont),
                         color = cs.onSurfaceVariant,
                     )
@@ -192,7 +243,7 @@ fun WelcomeOnboardingScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                repeat(4) { idx ->
+                repeat(5) { idx ->
                     val filled = idx <= step
                     val segColor by animateColorAsState(
                         targetValue = if (filled) cs.primary else cs.surfaceContainerHighest,
@@ -275,12 +326,40 @@ fun WelcomeOnboardingScreen(
                     onToggleHideSleep = { hideSleepInWeek = it },
                 )
 
+                3 -> OnboardingGoogleCalendarStep(
+                    hasServerCreds = !skippedServerSetup && serverUrl.isNotBlank() && authToken.isNotBlank(),
+                    status = gcalStatus,
+                    selectedPullIds = gcalSelectedPullIds,
+                    pushMode = gcalPushMode,
+                    pushTasks = gcalPushTasks,
+                    pushCourses = gcalPushCourses,
+                    pushHabits = gcalPushHabits,
+                    pushFixed = gcalPushFixed,
+                    pushSleep = gcalPushSleep,
+                    onConnect = { onConnectGoogleCalendar(serverUrl, authToken) },
+                    onRefreshStatus = { onRefreshGoogleStatus(serverUrl, authToken) },
+                    onTogglePullCalendar = { cid ->
+                        gcalSelectedPullIds = if (cid in gcalSelectedPullIds) {
+                            gcalSelectedPullIds - cid
+                        } else {
+                            gcalSelectedPullIds + cid
+                        }
+                    },
+                    onSelectPushMode = { gcalPushMode = it },
+                    onTogglePushTasks = { gcalPushTasks = it },
+                    onTogglePushCourses = { gcalPushCourses = it },
+                    onTogglePushHabits = { gcalPushHabits = it },
+                    onTogglePushFixed = { gcalPushFixed = it },
+                    onTogglePushSleep = { gcalPushSleep = it },
+                )
+
                 else -> OnboardingFinishStep(
                     serverConnected = !skippedServerSetup && probeResult?.success == true,
                     hasServerCreds = !skippedServerSetup && serverUrl.isNotBlank() && authToken.isNotBlank(),
                     modules = modules,
                     autoReschedule = autoReschedule,
                     darkTheme = darkTheme,
+                    googleCalendarEmail = gcalStatus?.takeIf { it.connected }?.accountEmail,
                     pushUiState = pushUiState,
                     onToggleUnifiedPush = onToggleUnifiedPush,
                     onOpenNotificationSettings = onOpenNotificationSettings,
@@ -337,7 +416,7 @@ fun WelcomeOnboardingScreen(
 
                 1, 2 -> {
                     ExpressiveActionButton(
-                        onClick = { step = (step + 1).coerceAtMost(3) },
+                        onClick = { step = (step + 1).coerceAtMost(4) },
                         containerColor = cs.primary,
                         contentColor = cs.onPrimary,
                         contentPadding = PaddingValues(vertical = 15.dp),
@@ -347,6 +426,65 @@ fun WelcomeOnboardingScreen(
                             text = "Continuar",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         )
+                    }
+                }
+
+                3 -> {
+                    if (gcalStatus?.connected == true) {
+                        ExpressiveActionButton(
+                            onClick = {
+                                onSaveGooglePreferences(
+                                    serverUrl,
+                                    authToken,
+                                    UpdateGoogleCalendarSettingsRequest(
+                                        enabled = true,
+                                        pullEnabled = true,
+                                        pushEnabled = true,
+                                        pushMode = gcalPushMode,
+                                        pushTasks = gcalPushTasks,
+                                        pushCourses = gcalPushCourses,
+                                        pushHabits = gcalPushHabits,
+                                        pushFixed = gcalPushFixed,
+                                        pushSleep = gcalPushSleep,
+                                        pullCalendarIds = gcalSelectedPullIds.toList(),
+                                    ),
+                                    true,
+                                )
+                                step = 4
+                            },
+                            containerColor = cs.primary,
+                            contentColor = cs.onPrimary,
+                            contentPadding = PaddingValues(vertical = 15.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Salvar e sincronizar",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            )
+                        }
+                        TextButton(
+                            onClick = { step = 4 },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Continuar sem sincronizar agora", style = MaterialTheme.typography.labelLarge)
+                        }
+                    } else {
+                        ExpressiveActionButton(
+                            onClick = { step = 4 },
+                            containerColor = cs.primary,
+                            contentColor = cs.onPrimary,
+                            contentPadding = PaddingValues(vertical = 15.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = if (gcalStatus?.configuredOnServer == true && !skippedServerSetup) {
+                                    "Configurar depois"
+                                } else {
+                                    "Continuar"
+                                },
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            )
+                        }
                     }
                 }
 
@@ -777,12 +915,320 @@ private fun OnboardingStyleAndScheduleStep(
 }
 
 @Composable
+private fun OnboardingGoogleCalendarStep(
+    hasServerCreds: Boolean,
+    status: GoogleCalendarStatus?,
+    selectedPullIds: Set<String>,
+    pushMode: GooglePushMode,
+    pushTasks: Boolean,
+    pushCourses: Boolean,
+    pushHabits: Boolean,
+    pushFixed: Boolean,
+    pushSleep: Boolean,
+    onConnect: () -> Unit,
+    onRefreshStatus: () -> Unit,
+    onTogglePullCalendar: (String) -> Unit,
+    onSelectPushMode: (GooglePushMode) -> Unit,
+    onTogglePushTasks: (Boolean) -> Unit,
+    onTogglePushCourses: (Boolean) -> Unit,
+    onTogglePushHabits: (Boolean) -> Unit,
+    onTogglePushFixed: (Boolean) -> Unit,
+    onTogglePushSleep: (Boolean) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalRoutineColors.current
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item(key = "gcal_header") {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Conectar Google Agenda?",
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                    color = cs.onSurface,
+                )
+                Text(
+                    text = "Sincronize nos dois sentidos: seus compromissos do Google bloqueiam horários aqui e o Linity espelha sua agenda lá.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+        }
+
+        if (!hasServerCreds) {
+            item(key = "gcal_no_server") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tactileCard(RoundedCornerShape(RoutineRadius.XL))
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Disponível após conectar o servidor",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = cs.onSurface,
+                    )
+                    Text(
+                        text = "Como você optou por configurar o servidor depois, poderá conectar o Google Agenda a qualquer momento em Ajustes.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+        } else if (status != null && !status.configuredOnServer) {
+            item(key = "gcal_unconfigured_server") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tactileCard(RoundedCornerShape(RoutineRadius.XL))
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Credenciais do Google ainda não ativadas no servidor",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = cs.onSurface,
+                    )
+                    Text(
+                        text = "Para usar esta integração, preencha GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET no .env do servidor. Você pode conectar depois em Ajustes.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+        } else if (status == null || !status.connected) {
+            item(key = "gcal_connect_card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tactileCard(RoundedCornerShape(RoutineRadius.XL))
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(cs.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = RoutineIcons.week(filled = true),
+                                contentDescription = null,
+                                tint = cs.onPrimaryContainer,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Sincronização bidirecional",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = cs.onSurface,
+                            )
+                            Text(
+                                text = "Escolha quais calendários puxar e se separa seus projetos por calendário.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    ExpressiveActionButton(
+                        onClick = onConnect,
+                        containerColor = cs.primary,
+                        contentColor = cs.onPrimary,
+                        contentPadding = PaddingValues(vertical = 14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Conectar Google Agenda",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        )
+                    }
+
+                    TextButton(
+                        onClick = onRefreshStatus,
+                        modifier = Modifier.align(Alignment.End),
+                    ) {
+                        Text("Já autorizei no navegador · Verificar", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        } else {
+            item(key = "gcal_connected_badge") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tactileCard(RoundedCornerShape(RoutineRadius.LG))
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(ext.success),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Conectado ao Google Agenda",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = cs.onSurface,
+                        )
+                        Text(
+                            text = status.accountEmail ?: "Conta conectada",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            val pullable = status.calendars.pullableCalendars()
+            if (pullable.isNotEmpty()) {
+                item(key = "gcal_pull_list") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tactileCard(RoundedCornerShape(RoutineRadius.XL))
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Quais calendários puxar?",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = cs.onSurface,
+                        )
+                        Text(
+                            text = "Eventos com horário entram como blocos fixos travados (eventos de dia inteiro são ignorados).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                        pullable.forEach { cal ->
+                            val checked = cal.calendarId in selectedPullIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onTogglePullCalendar(cal.calendarId) }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { onTogglePullCalendar(cal.calendarId) },
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = cal.summary,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val roleHint = if (cal.accessRole == "owner" || cal.accessRole == "writer") {
+                                        if (cal.isPrimary) "Principal · edição nos dois lados" else "Edição nos dois lados"
+                                    } else {
+                                        "Somente leitura"
+                                    }
+                                    Text(
+                                        text = roleHint,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "gcal_push_mode") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tactileCard(RoundedCornerShape(RoutineRadius.XL))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Como separar seus projetos no Google?",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = cs.onSurface,
+                    )
+                    SegmentedPillTabs(
+                        labels = listOf("Calendário único", "Por projeto"),
+                        selectedIndex = if (pushMode == GooglePushMode.PER_PROJECT) 1 else 0,
+                        onSelect = { idx ->
+                            onSelectPushMode(
+                                if (idx == 1) GooglePushMode.PER_PROJECT else GooglePushMode.SINGLE_CALENDAR,
+                            )
+                        },
+                    )
+                    Text(
+                        text = if (pushMode == GooglePushMode.PER_PROJECT) {
+                            "Cada projeto ganha um calendário próprio (\"Linity · Projeto\") — você também pode mapear manualmente em Ajustes."
+                        } else {
+                            "Todos os blocos vão para um único calendário \"Linity\", diferenciados por cor."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+
+                    HorizontalDivider(color = ext.divider)
+                    Text(
+                        text = "O que enviar para o Google",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = cs.onSurface,
+                    )
+                    OnboardingMiniToggle("Tarefas de projetos", pushTasks, onTogglePushTasks)
+                    OnboardingMiniToggle("Aulas", pushCourses, onTogglePushCourses)
+                    OnboardingMiniToggle("Hábitos", pushHabits, onTogglePushHabits)
+                    OnboardingMiniToggle("Compromissos e Trabalho", pushFixed, onTogglePushFixed)
+                    OnboardingMiniToggle("Sono", pushSleep, onTogglePushSleep)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingMiniToggle(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
 private fun OnboardingFinishStep(
     serverConnected: Boolean,
     hasServerCreds: Boolean,
     modules: FeatureModules,
     autoReschedule: Boolean,
     darkTheme: Boolean,
+    googleCalendarEmail: String?,
     pushUiState: UnifiedPushUiState?,
     onToggleUnifiedPush: (Boolean) -> Unit,
     onOpenNotificationSettings: () -> Unit,
@@ -902,6 +1348,11 @@ private fun OnboardingFinishStep(
                 SummaryRow(
                     label = "Auto-reorganizar",
                     value = if (autoReschedule) "Ativada" else "Manual",
+                )
+                HorizontalDivider(color = ext.divider)
+                SummaryRow(
+                    label = "Google Agenda",
+                    value = googleCalendarEmail ?: "Configurar depois",
                 )
                 HorizontalDivider(color = ext.divider)
                 SummaryRow(
