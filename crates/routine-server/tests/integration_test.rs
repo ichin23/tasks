@@ -121,10 +121,6 @@ fn test_config() -> AppConfig {
         openai_compat_api_key: String::new(),
         openai_compat_model: String::new(),
         notification_provider: "waha".into(),
-        ntfy_base_url: String::new(),
-        ntfy_public_base_url: None,
-        ntfy_topic: String::new(),
-        ntfy_token: String::new(),
         waha_base_url: "http://mock".into(),
         waha_session: "default".into(),
         waha_api_key: String::new(),
@@ -852,4 +848,75 @@ async fn schedule_fixed_event_keeps_meeting_pinned_across_reschedules() {
     assert_eq!(start_local.date_naive(), tomorrow);
     assert_eq!(start_local.format("%H:%M").to_string(), "14:00");
     assert_eq!(end_local.format("%H:%M").to_string(), "15:00");
+}
+
+#[tokio::test]
+async fn daemon_emits_sse_reminder_with_notification_provider_none_and_push_routes_are_removed() {
+    let mut cfg = test_config();
+    cfg.notification_provider = "none".into();
+    cfg.whatsapp_primary_chat_id = String::new();
+    let db = Database::connect(&cfg.database_url).await.unwrap();
+    let service = RoutineService::new(db, cfg);
+    let llm: Arc<dyn LlmProvider> = Arc::new(MockLlm::new(vec![]));
+    let agent = PersonalAgent::new(service.clone(), llm.clone());
+    let messenger = Arc::new(routine_server::messaging::NoopMessenger);
+    let state = AppState {
+        service: service.clone(),
+        agent,
+        llm,
+        messenger: messenger.clone(),
+        google_sync: routine_server::google_calendar::GoogleCalendarSyncer::new(
+            service.clone(),
+            Arc::new(routine_server::google_calendar::client::ReqwestGoogleCalendarClient::new()),
+        ),
+    };
+    let app = build_router(state);
+
+    // 1. Legacy UnifiedPush registration endpoint must be removed (404)
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/push/register")
+                .header("authorization", "Bearer test-secret-token")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "endpoint": "https://push.example/up123", "device_name": "Pixel" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // 2. Daemon still emits SseEvent::Reminder for upcoming blocks even with provider=none
+    let mut rx = service.events_tx.subscribe();
+    let block = routine_core::TimeBlock {
+        id: Uuid::new_v4(),
+        kind: routine_core::BlockKind::Personal,
+        ref_id: None,
+        title: "Dentista".into(),
+        start_at: Utc::now() + chrono::Duration::minutes(10),
+        end_at: Utc::now() + chrono::Duration::minutes(40),
+        is_locked: true,
+        is_skipped: false,
+        status: routine_core::BlockStatus::Planned,
+        course_id: None,
+        absence_weight: 0,
+    };
+    service.db.insert_time_block(&block).await.unwrap();
+
+    routine_server::daemon::tick_once(&service, messenger.as_ref())
+        .await
+        .unwrap();
+
+    let ev = rx.try_recv().expect("expected SseEvent::Reminder");
+    match ev {
+        routine_core::api::SseEvent::Reminder { block_id, title, .. } => {
+            assert_eq!(block_id, block.id);
+            assert_eq!(title, "Dentista");
+        }
+        other => panic!("unexpected SSE event: {other:?}"),
+    }
 }

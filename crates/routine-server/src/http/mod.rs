@@ -73,12 +73,6 @@ pub fn build_router(state: AppState) -> Router {
         .route("/proposals/{id}/reject", post(post_reject_proposal))
         .route("/events", get(get_sse_events))
         .route("/settings", get(get_settings).patch(patch_settings))
-        .route("/push/subscriptions", get(get_push_subscriptions))
-        .route(
-            "/push/register",
-            post(post_register_push).delete(delete_register_push),
-        )
-        .route("/push/test", post(post_test_push))
         .nest("/integrations/google", google_calendar::google_calendar_routes())
         .nest("/hydration", hydration::hydration_routes())
         .nest("/media", media::media_routes())
@@ -749,28 +743,6 @@ async fn get_sse_events(
     )
 }
 
-#[derive(Deserialize)]
-struct RegisterPushBody {
-    endpoint: String,
-    #[serde(default)]
-    device_name: String,
-}
-
-#[derive(Deserialize)]
-struct UnregisterPushBody {
-    endpoint: String,
-}
-
-#[derive(Deserialize, Default)]
-struct TestPushBody {
-    #[serde(default)]
-    endpoint: Option<String>,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    body: Option<String>,
-}
-
 async fn get_settings(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let settings = state.service.app_settings().await?;
     Ok(Json(serde_json::to_value(settings)?))
@@ -782,108 +754,6 @@ async fn patch_settings(
 ) -> Result<Json<Value>, ApiError> {
     let settings = state.service.update_app_settings(req).await?;
     Ok(Json(serde_json::to_value(settings)?))
-}
-
-async fn get_push_subscriptions(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let subscriptions = state.service.db.list_push_subscriptions().await?;
-    Ok(Json(json!({ "subscriptions": subscriptions })))
-}
-
-async fn post_register_push(
-    State(state): State<AppState>,
-    Json(body): Json<RegisterPushBody>,
-) -> Result<Json<Value>, ApiError> {
-    let endpoint = crate::messaging::unifiedpush::validate_endpoint_url(&body.endpoint)
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let sub = state
-        .service
-        .db
-        .upsert_push_subscription(&endpoint, &body.device_name)
-        .await?;
-    Ok(Json(json!({
-        "registered": true,
-        "subscription": sub,
-    })))
-}
-
-async fn delete_register_push(
-    State(state): State<AppState>,
-    Json(body): Json<UnregisterPushBody>,
-) -> Result<Json<Value>, ApiError> {
-    let removed = state
-        .service
-        .db
-        .delete_push_subscription(&body.endpoint)
-        .await?;
-    Ok(Json(json!({ "removed": removed })))
-}
-
-async fn post_test_push(
-    State(state): State<AppState>,
-    body: Option<Json<TestPushBody>>,
-) -> Result<Json<Value>, ApiError> {
-    let req = body.map(|Json(b)| b).unwrap_or_default();
-    let payload = crate::messaging::unifiedpush::UnifiedPushPayload {
-        kind: "test".into(),
-        title: req
-            .title
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "Linity — Push ativo".into()),
-        body: req
-            .body
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| {
-                "Notificações via UnifiedPush configuradas com sucesso!".into()
-            }),
-        block_id: None,
-        priority: 4,
-    };
-
-    if let Some(ep) = req.endpoint.filter(|s| !s.trim().is_empty()) {
-        let validated = crate::messaging::unifiedpush::validate_endpoint_url(&ep)
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-        match crate::messaging::unifiedpush::send_to_endpoint(
-            &state.service.config,
-            &validated,
-            &payload,
-        )
-        .await
-        {
-            Ok(true) => {
-                return Ok(Json(json!({
-                    "sent": 1,
-                    "removed_stale": 0,
-                    "failed": 0,
-                    "errors": [],
-                })));
-            }
-            Ok(false) => {
-                let _ = state.service.db.delete_push_subscription(&validated).await;
-                return Ok(Json(json!({
-                    "sent": 0,
-                    "removed_stale": 1,
-                    "failed": 0,
-                    "errors": ["endpoint expirado (404/410) e removido"],
-                })));
-            }
-            Err(e) => {
-                return Ok(Json(json!({
-                    "sent": 0,
-                    "removed_stale": 0,
-                    "failed": 1,
-                    "errors": [e.to_string()],
-                })));
-            }
-        }
-    }
-
-    let report = crate::messaging::unifiedpush::dispatch_to_all(
-        &state.service.db,
-        &state.service.config,
-        &payload,
-    )
-    .await?;
-    Ok(Json(serde_json::to_value(report)?))
 }
 
 async fn post_waha_webhook(

@@ -8,7 +8,6 @@ use routine_core::{BlockKind, BlockStatus};
 use tracing::{error, info};
 
 use crate::messaging::MessagingChannel;
-use crate::messaging::unifiedpush::{self, UnifiedPushPayload};
 use crate::service::RoutineService;
 
 pub fn spawn_reminder_daemon(service: RoutineService, messenger: Arc<dyn MessagingChannel>) {
@@ -29,13 +28,7 @@ pub async fn tick_once(service: &RoutineService, messenger: &dyn MessagingChanne
         .unwrap_or_else(|| FixedOffset::east_opt(-180 * 60).unwrap());
     let local_now = now.with_timezone(&offset);
     let primary_target = service.config.primary_notification_target();
-    let has_up_subs = !service
-        .db
-        .list_push_subscriptions()
-        .await
-        .unwrap_or_default()
-        .is_empty();
-    let can_deliver_push = !primary_target.is_empty() || has_up_subs;
+    let can_deliver_push = !primary_target.is_empty();
     let app_settings = service.app_settings().await.unwrap_or_default();
 
     // 1. Upcoming block reminders (e.g. 15 min before start)
@@ -111,33 +104,13 @@ pub async fn tick_once(service: &RoutineService, messenger: &dyn MessagingChanne
                     } else {
                         &["alarm_clock"]
                     };
-                    if !primary_target.is_empty() {
-                        if let Err(e) = messenger
-                            .send_notification(primary_target, &notif_title, &text, Some(4), tags)
-                            .await
-                        {
-                            error!("failed to send reminder notification: {e:?}");
-                        } else {
-                            info!("sent reminder for block {}", b.id);
-                        }
-                    }
-                    if has_up_subs {
-                        let up_payload = UnifiedPushPayload {
-                            kind: "reminder".into(),
-                            title: notif_title,
-                            body: text,
-                            block_id: Some(b.id),
-                            priority: 4,
-                        };
-                        if let Err(e) = unifiedpush::dispatch_to_all(
-                            &service.db,
-                            &service.config,
-                            &up_payload,
-                        )
+                    if let Err(e) = messenger
+                        .send_notification(primary_target, &notif_title, &text, Some(4), tags)
                         .await
-                        {
-                            error!("failed to dispatch UnifiedPush reminder: {e:?}");
-                        }
+                    {
+                        error!("failed to send reminder notification: {e:?}");
+                    } else {
+                        info!("sent reminder for block {}", b.id);
                     }
                 }
             }
@@ -185,21 +158,9 @@ pub async fn tick_once(service: &RoutineService, messenger: &dyn MessagingChanne
                 }
             }
             let title = format!("Bom dia — Agenda de {}", local_now.format("%d/%m"));
-            if !primary_target.is_empty() {
-                let _ = messenger
-                    .send_notification(primary_target, &title, &body, Some(3), &["sunny", "calendar"])
-                    .await;
-            }
-            if has_up_subs {
-                let up_payload = UnifiedPushPayload {
-                    kind: "morning_briefing".into(),
-                    title,
-                    body,
-                    block_id: None,
-                    priority: 3,
-                };
-                let _ = unifiedpush::dispatch_to_all(&service.db, &service.config, &up_payload).await;
-            }
+            let _ = messenger
+                .send_notification(primary_target, &title, &body, Some(3), &["sunny", "calendar"])
+                .await;
         }
     }
 
@@ -208,27 +169,15 @@ pub async fn tick_once(service: &RoutineService, messenger: &dyn MessagingChanne
         let dedupe_key = format!("evening:{date_key}");
         if service.db.mark_notification_sent(&dedupe_key).await? {
             let msg = "🌙 Check-in do fim do dia: conseguiu fechar os blocos de hoje ou algo atrasou? Me conte no app ou pelo agente que eu já reajusto amanhã.";
-            if !primary_target.is_empty() {
-                let _ = messenger
-                    .send_notification(
-                        primary_target,
-                        "Check-in do fim do dia",
-                        msg,
-                        Some(3),
-                        &["crescent_moon"],
-                    )
-                    .await;
-            }
-            if has_up_subs {
-                let up_payload = UnifiedPushPayload {
-                    kind: "evening_checkin".into(),
-                    title: "Check-in do fim do dia".into(),
-                    body: msg.into(),
-                    block_id: None,
-                    priority: 3,
-                };
-                let _ = unifiedpush::dispatch_to_all(&service.db, &service.config, &up_payload).await;
-            }
+            let _ = messenger
+                .send_notification(
+                    primary_target,
+                    "Check-in do fim do dia",
+                    msg,
+                    Some(3),
+                    &["crescent_moon"],
+                )
+                .await;
         }
     }
 
@@ -273,39 +222,19 @@ pub async fn tick_once(service: &RoutineService, messenger: &dyn MessagingChanne
                             )
                         };
 
-                        if !primary_target.is_empty() {
-                            if let Err(e) = messenger
-                                .send_notification(
-                                    primary_target,
-                                    &title,
-                                    &body,
-                                    Some(3),
-                                    &["droplet"],
-                                )
-                                .await
-                            {
-                                error!("failed to send hydration notification: {e:?}");
-                            } else {
-                                info!("sent hydration reminder ({}/{} ml)", status.today_total_ml, row.settings.daily_goal_ml);
-                            }
-                        }
-                        if has_up_subs {
-                            let up_payload = UnifiedPushPayload {
-                                kind: "hydration".into(),
-                                title,
-                                body,
-                                block_id: None,
-                                priority: 3,
-                            };
-                            if let Err(e) = unifiedpush::dispatch_to_all(
-                                &service.db,
-                                &service.config,
-                                &up_payload,
+                        if let Err(e) = messenger
+                            .send_notification(
+                                primary_target,
+                                &title,
+                                &body,
+                                Some(3),
+                                &["droplet"],
                             )
                             .await
-                            {
-                                error!("failed to dispatch UnifiedPush hydration reminder: {e:?}");
-                            }
+                        {
+                            error!("failed to send hydration notification: {e:?}");
+                        } else {
+                            info!("sent hydration reminder ({}/{} ml)", status.today_total_ml, row.settings.daily_goal_ml);
                         }
                     }
                 }

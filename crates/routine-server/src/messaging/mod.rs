@@ -1,5 +1,3 @@
-pub mod ntfy;
-pub mod unifiedpush;
 pub mod waha;
 
 use std::sync::Arc;
@@ -47,10 +45,6 @@ pub fn build_messaging_channel(config: &AppConfig) -> Arc<dyn MessagingChannel> 
             config.waha_session.clone(),
             config.waha_api_key.clone(),
         )),
-        "none" | "disabled" => Arc::new(NoopMessenger),
-        _ => Arc::new(ntfy::NtfyClient::new(
-            config.ntfy_base_url.clone(),
-            config.ntfy_token.clone(),
-        )),
+        _ => Arc::new(NoopMessenger),
     }
 }

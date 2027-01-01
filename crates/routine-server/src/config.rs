@@ -20,10 +20,6 @@ pub struct AppConfig {
     pub openai_compat_api_key: String,
     pub openai_compat_model: String,
     pub notification_provider: String,
-    pub ntfy_base_url: String,
-    pub ntfy_public_base_url: Option<String>,
-    pub ntfy_topic: String,
-    pub ntfy_token: String,
     pub waha_base_url: String,
     pub waha_session: String,
     pub waha_api_key: String,
@@ -85,10 +81,6 @@ impl AppConfig {
             .filter(|s| !s.is_empty())
             .collect();
 
-        let ntfy_topic = env::var("NTFY_TOPIC")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .unwrap_or_default();
         let whatsapp_primary_chat_id = env::var("WHATSAPP_PRIMARY_CHAT_ID")
             .ok()
             .map(|v| v.trim().to_string())
@@ -98,12 +90,10 @@ impl AppConfig {
             .map(|v| v.trim().to_ascii_lowercase())
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| {
-                if !ntfy_topic.is_empty() {
-                    "ntfy".into()
-                } else if !whatsapp_primary_chat_id.is_empty() {
+                if !whatsapp_primary_chat_id.is_empty() {
                     "waha".into()
                 } else {
-                    "ntfy".into()
+                    "none".into()
                 }
             });
 
@@ -132,17 +122,6 @@ impl AppConfig {
             openai_compat_model: env::var("OPENAI_COMPAT_MODEL")
                 .unwrap_or_else(|_| "gpt-4o-mini".into()),
             notification_provider,
-            ntfy_base_url: env::var("NTFY_BASE_URL")
-                .ok()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "http://ntfy".into()),
-            ntfy_public_base_url: env::var("NTFY_PUBLIC_BASE_URL")
-                .ok()
-                .map(|v| v.trim().trim_end_matches('/').to_string())
-                .filter(|v| !v.is_empty()),
-            ntfy_topic,
-            ntfy_token: env::var("NTFY_TOKEN").unwrap_or_default(),
             waha_base_url: env::var("WAHA_BASE_URL")
                 .unwrap_or_else(|_| "http://localhost:3000".into()),
             waha_session: env::var("WAHA_SESSION").unwrap_or_else(|_| "default".into()),
@@ -210,7 +189,6 @@ impl AppConfig {
 
     pub fn primary_notification_target(&self) -> &str {
         match self.notification_provider.trim().to_ascii_lowercase().as_str() {
-            "ntfy" => self.ntfy_topic.trim(),
             "waha" => self.whatsapp_primary_chat_id.trim(),
             _ => "",
         }
@@ -221,7 +199,7 @@ impl AppConfig {
 mod tests {
     use super::AppConfig;
 
-    fn sample_config(provider: &str, topic: &str, chat: &str) -> AppConfig {
+    fn sample_config(provider: &str, chat: &str) -> AppConfig {
         AppConfig {
             bind_addr: "127.0.0.1:8080".into(),
             database_url: "sqlite::memory:".into(),
@@ -241,10 +219,6 @@ mod tests {
             openai_compat_api_key: String::new(),
             openai_compat_model: String::new(),
             notification_provider: provider.into(),
-            ntfy_base_url: "http://ntfy".into(),
-            ntfy_public_base_url: None,
-            ntfy_topic: topic.into(),
-            ntfy_token: String::new(),
             waha_base_url: String::new(),
             waha_session: "default".into(),
             waha_api_key: String::new(),
@@ -265,19 +239,19 @@ mod tests {
 
     #[test]
     fn resolves_primary_notification_target_by_provider() {
-        let ntfy = sample_config("ntfy", "routine-p1-abc", "5511@c.us");
-        assert_eq!(ntfy.primary_notification_target(), "routine-p1-abc");
-
-        let waha = sample_config("waha", "routine-p1-abc", "5511@c.us");
+        let waha = sample_config("waha", "5511@c.us");
         assert_eq!(waha.primary_notification_target(), "5511@c.us");
 
-        let none = sample_config("none", "routine-p1-abc", "5511@c.us");
+        let none = sample_config("none", "5511@c.us");
         assert_eq!(none.primary_notification_target(), "");
+
+        let unknown = sample_config("other", "5511@c.us");
+        assert_eq!(unknown.primary_notification_target(), "");
     }
 
     #[test]
     fn google_redirect_uri_falls_back_to_mcp_public_base_url() {
-        let mut cfg = sample_config("ntfy", "", "");
+        let mut cfg = sample_config("none", "");
         cfg.mcp_public_base_url = Some("https://box.tail.ts.net:8443".into());
         cfg.google_client_id = "cid".into();
         cfg.google_client_secret = "csec".into();

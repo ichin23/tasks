@@ -1,12 +1,11 @@
-# Guia de Deploy no Notebook-Servidor (Docker + ntfy + Tailscale — 2 Usuários)
+# Guia de Deploy no Notebook-Servidor (Docker + Tailscale — 2 Usuários)
 
-Este guia configura **dois containers isolados** do `routine-server` (um banco SQLite, um token de API, uma senha OAuth/MCP e um tópico de push para cada pessoa), compartilhando um container leve e 100% self-hosted do **ntfy** para notificações push.
+Este guia configura **dois containers isolados** do `routine-server` (um banco SQLite, um token de API e uma senha OAuth/MCP para cada pessoa). As notificações mobile rodam **100% localmente no próprio app Android Linity**, sem necessidade de instalar nenhum app externo ou subir container adicional.
 
 | Serviço | Porta no Host | Banco SQLite | Arquivo `.env` | MCP Funnel |
 | --- | --- | --- | --- | --- |
 | `routine-server` (Pessoa 1) | `8080` | `./data/routine.db` | `.env` | `https://<host>.ts.net/mcp` (porta `443`) |
 | `routine-server-2` (Pessoa 2) | `8081` | `./data-p2/routine.db` | `.env.p2` | `https://<host>.ts.net:8443/mcp` (porta `8443`) |
-| `ntfy` (Push self-hosted) | `2586` | `./ntfy-cache/cache.db` | lê do `.env` | *(opcional: porta `10000` para iOS)* |
 
 ---
 
@@ -40,14 +39,9 @@ Preencha **segredos diferentes** em cada arquivo:
 - `MCP_PUBLIC_BASE_URL`:
   - Em `.env` (Pessoa 1): `https://<seu-notebook>.<sua-tailnet>.ts.net`
   - Em `.env.p2` (Pessoa 2): `https://<seu-notebook>.<sua-tailnet>.ts.net:8443`
-- `NTFY_TOPIC`: um tópico aleatório secreto por pessoa:
-  ```bash
-  echo "routine-p1-$(openssl rand -hex 12)"
-  echo "routine-p2-$(openssl rand -hex 12)"
-  ```
 - `GEMINI_API_KEY`: sua chave do Google AI Studio (pode compartilhar ou usar chaves separadas).
 
-## 3. Subir os Containers (ntfy + 2x routine-server)
+## 3. Subir os Containers (2x routine-server)
 
 ```bash
 docker compose up -d --build
@@ -62,39 +56,16 @@ curl http://127.0.0.1:8080/health
 curl http://127.0.0.1:8081/health
 ```
 
-## 4. Configurar Push Notifications com UnifiedPush + ntfy (Android / iOS)
+## 4. Notificações Locais no Android (sem app externo)
 
-### Android com notificações nativas no Linity (UnifiedPush — Recomendado)
-Neste modo, o app `ntfy` fica apenas como entregador invisível em segundo plano e **as notificações aparecem com o ícone do Linity** (abrindo direto o app ao tocar):
+O aplicativo Android **Linity** agenda todos os lembretes nativamente no aparelho (`AlarmManager` + sincronização periódica via `WorkManager` a cada 30 min):
 
-1. Instale o app **ntfy** (Google Play ou F-Droid) no celular.
-2. Abra o **ntfy** → **Configurações** → **Default server** → defina `http://<tailscale-ip-do-notebook>:2586`.
-3. Nas configurações do **ntfy** no Android, ative **Instant delivery** e desative a otimização de bateria para o `ntfy`.
-4. Abra o app **Linity** → **Ajustes** → **Notificações Push** → ative **"Receber lembretes via UnifiedPush"** (aceite a permissão de notificações do Android) e clique em **"Enviar notificação de teste"**.
-5. *(Dica)* Se quiser receber **apenas** no Linity (sem duplicar no app do ntfy), deixe `NTFY_TOPIC=` vazio no `.env` / `.env.p2`. O `routine-server` envia automaticamente para todos os endpoints UnifiedPush registrados em `POST /api/v1/push/register`.
+1. No onboarding inicial (ou em **Ajustes → Notificações Locais**), ative **"Ativar notificações neste aparelho"** e conceda a permissão de notificações do Android.
+2. *(Opcional, Android 12+)* Se quiser pontualidade exata mesmo em modo repouso profundo, toque em **"Permitir exato"** nos Ajustes. Sem isso o app continua funcionando normalmente com fallback automático.
+3. Configure antecedência de blocos, horários do briefing matinal e check-in noturno, e teste imediatamente com **"Testar notificação"**.
+4. As notificações funcionam mesmo **offline** e trazem ações rápidas (`+250 ml` na água e `Concluir` em blocos).
 
-### Alternativa: receber direto no app ntfy (Web / fallback)
-Se preferir receber direto no app `ntfy` sem UnifiedPush, preencha um `NTFY_TOPIC` aleatório no `.env` / `.env.p2`, abra o app `ntfy` → **+** → **"Use another server"** (`http://<tailscale-ip-do-notebook>:2586`) e assine o tópico.
-
-Teste o envio direto no container:
-
-```bash
-curl -d "Teste de push do Routine Agent!" http://127.0.0.1:2586/<seu-NTFY_TOPIC>
-```
-
-### iOS (se alguma das pessoas usar iPhone)
-O iOS não permite WebSocket em background indefinidamente sem APNs. Para o ntfy self-hosted acordar o iPhone via APNs:
-1. No `.env`, descomente e preencha:
-   ```dotenv
-   NTFY_PUBLIC_BASE_URL=https://<seu-notebook>.<sua-tailnet>.ts.net:10000
-   NTFY_UPSTREAM_BASE_URL=https://ntfy.sh
-   ```
-2. Exponha o container `ntfy` na porta `10000` do Tailscale Funnel:
-   ```bash
-   tailscale funnel --bg --https=10000 http://127.0.0.1:2586
-   ```
-3. *(Recomendado ao expor publicamente)* Habilite autenticação no `ntfy` (`ntfy user add` / `ntfy token add` dentro do container `routine-ntfy`) e preencha `NTFY_TOKEN` no `.env` / `.env.p2`.
-4. No app ntfy do iOS, use `https://<seu-notebook>.<sua-tailnet>.ts.net:10000` como servidor.
+> *(Opcional)* Se quiser usar o canal legado do WhatsApp (WAHA), defina `NOTIFICATION_PROVIDER=waha` e suba com `docker compose --profile waha up -d`.
 
 ## 5. Acesso Seguro Fora de Casa (Tailscale)
 
@@ -108,7 +79,7 @@ O iOS não permite WebSocket em background indefinidamente sem APNs. Para o ntfy
    - **Pessoa 1:** `http://<tailscale-ip>:8080` + `API_AUTH_TOKEN` do `.env`
    - **Pessoa 2:** `http://<tailscale-ip>:8081` + `API_AUTH_TOKEN` do `.env.p2`
 
-*(Opcional)* Se a Pessoa 2 usar outra conta Tailscale, você pode compartilhar apenas o nó do notebook via **Tailscale Share** ou restringir por **ACLs** para que o dispositivo dela só acesse as portas `8081` e `2586`.
+*(Opcional)* Se a Pessoa 2 usar outra conta Tailscale, você pode compartilhar apenas o nó do notebook via **Tailscale Share** ou restringir por **ACLs** para que o dispositivo dela só acesse a porta `8081`.
 
 ## 6. Conectar ChatGPT / Gemini / CLIs via MCP com OAuth 2.1 (Ambas as Pessoas)
 
