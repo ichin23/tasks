@@ -23,12 +23,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -696,12 +699,16 @@ fun BlockDetailBottomSheet(
     block: TimeBlock,
     linkedTask: Task?,
     linkedProject: Project?,
+    isGoogleReadOnly: Boolean = false,
+    canEditOrDelete: Boolean = false,
     onDismiss: () -> Unit,
     onStartFocus: () -> Unit,
     onCompleteBlock: () -> Unit,
     onCompleteWholeTask: () -> Unit,
     onDelayTask: (Int) -> Unit,
     onToggleLock: () -> Unit,
+    onEditFixedBlock: ((title: String, dateLocal: String, startHhmm: String, endHhmm: String) -> Unit)? = null,
+    onDeleteFixedBlock: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalRoutineColors.current
@@ -711,6 +718,8 @@ fun BlockDetailBottomSheet(
         linkedTask != null &&
         linkedTask.remainingMinutes > block.durationMinutes()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showEditDialog by remember(block.id) { mutableStateOf(false) }
+    var showDeleteConfirm by remember(block.id) { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -768,6 +777,20 @@ fun BlockDetailBottomSheet(
                             text = if (block.kind == BlockKind.CLASS) "Obrigatória" else "Horário fixo",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = cs.onTertiaryContainer,
+                        )
+                    }
+                }
+                if (isGoogleReadOnly) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(cs.surfaceContainerHighest)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "Somente leitura no Google",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = cs.onSurfaceVariant,
                         )
                     }
                 }
@@ -888,8 +911,119 @@ fun BlockDetailBottomSheet(
                         },
                     )
                 }
+
+                if (canEditOrDelete && onEditFixedBlock != null) {
+                    SheetActionRow(
+                        icon = RoutineIcons.Edit,
+                        label = "Editar compromisso",
+                        subtitle = "Altera título, data ou horário (sincroniza com Google Agenda)",
+                        tint = cs.primary,
+                        onClick = { showEditDialog = true },
+                    )
+                }
+
+                if (canEditOrDelete && onDeleteFixedBlock != null) {
+                    SheetActionRow(
+                        icon = RoutineIcons.Trash,
+                        label = "Excluir compromisso",
+                        subtitle = "Remove da agenda local e do Google Agenda se sincronizado",
+                        tint = cs.error,
+                        onClick = { showDeleteConfirm = true },
+                    )
+                }
             }
         }
+    }
+
+    if (showEditDialog && onEditFixedBlock != null) {
+        var title by remember(block.id) { mutableStateOf(block.title) }
+        var dateLocal by remember(block.id) { mutableStateOf(block.localDate()?.toString().orEmpty()) }
+        var startHhmm by remember(block.id) { mutableStateOf(formatLocalTime(block.startAt)) }
+        var endHhmm by remember(block.id) { mutableStateOf(formatLocalTime(block.endAt)) }
+        AlertDialog(
+            onDismissRequest = { showEditDialog = false },
+            title = { Text("Editar compromisso") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Título") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = dateLocal,
+                        onValueChange = { dateLocal = it },
+                        label = { Text("Data (AAAA-MM-DD)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = startHhmm,
+                            onValueChange = { startHhmm = it },
+                            label = { Text("Início (HH:MM)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = endHhmm,
+                            onValueChange = { endHhmm = it },
+                            label = { Text("Fim (HH:MM)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = title.isNotBlank() && dateLocal.isNotBlank() && startHhmm.isNotBlank() && endHhmm.isNotBlank(),
+                    onClick = {
+                        showEditDialog = false
+                        onDismiss()
+                        onEditFixedBlock(title.trim(), dateLocal.trim(), startHhmm.trim(), endHhmm.trim())
+                    },
+                ) {
+                    Text("Salvar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditDialog = false }) {
+                    Text("Cancelar")
+                }
+            },
+        )
+    }
+
+    if (showDeleteConfirm && onDeleteFixedBlock != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Excluir compromisso?") },
+            text = {
+                Text("Tem certeza que deseja excluir \"${block.title}\"? Se estiver vinculado ao Google Agenda, também será removido lá.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDismiss()
+                        onDeleteFixedBlock()
+                    },
+                ) {
+                    Text("Excluir", color = cs.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Cancelar")
+                }
+            },
+        )
     }
 }
 

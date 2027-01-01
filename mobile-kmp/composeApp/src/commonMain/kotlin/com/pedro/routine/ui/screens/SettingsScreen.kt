@@ -1,6 +1,7 @@
 package com.pedro.routine.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,9 +16,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -30,11 +36,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pedro.routine.model.AppModule
+import com.pedro.routine.model.GoogleCalendarStatus
+import com.pedro.routine.model.GooglePushMode
+import com.pedro.routine.model.Project
+import com.pedro.routine.model.ProjectCalendarAssignment
+import com.pedro.routine.model.ProjectStatus
+import com.pedro.routine.model.UpdateGoogleCalendarSettingsRequest
+import com.pedro.routine.model.pullableCalendars
+import com.pedro.routine.model.writableCalendars
 import com.pedro.routine.state.ConnectionStatus
 import com.pedro.routine.state.RoutineAppConfig
 import com.pedro.routine.state.RoutineUiState
@@ -69,6 +85,11 @@ fun SettingsScreen(
     onSetAutoReschedule: (Boolean) -> Unit = {},
     onToggleModule: (AppModule, Boolean) -> Unit = { _, _ -> },
     onReopenOnboarding: () -> Unit = {},
+    onConnectGoogleCalendar: () -> Unit = {},
+    onRefreshGoogleCalendars: () -> Unit = {},
+    onSyncGoogleCalendar: () -> Unit = {},
+    onUpdateGoogleCalendarSettings: (UpdateGoogleCalendarSettingsRequest) -> Unit = {},
+    onDisconnectGoogleCalendar: (deletePushedEvents: Boolean, removePulledBlocks: Boolean) -> Unit = { _, _ -> },
     pushUiState: UnifiedPushUiState? = null,
     onToggleUnifiedPush: (Boolean) -> Unit = {},
     onSendTestPush: () -> Unit = {},
@@ -485,6 +506,21 @@ fun SettingsScreen(
             }
         }
 
+        // Google Calendar Bidirectional Sync card
+        item(key = "google_calendar_card") {
+            GoogleCalendarSettingsCard(
+                status = state.googleCalendarStatus,
+                isSyncing = state.isSyncingGoogleCalendar,
+                projects = state.overview?.projects.orEmpty().filter { it.status == ProjectStatus.ACTIVE },
+                isServerConfigured = state.config.isConfigured,
+                onConnect = onConnectGoogleCalendar,
+                onRefreshCalendars = onRefreshGoogleCalendars,
+                onSyncNow = onSyncGoogleCalendar,
+                onUpdateSettings = onUpdateGoogleCalendarSettings,
+                onDisconnect = onDisconnectGoogleCalendar,
+            )
+        }
+
         // Reopen Welcome / Onboarding assistant card
         item(key = "onboarding_reopen_card") {
             Column(
@@ -515,4 +551,549 @@ fun SettingsScreen(
             }
         }
     }
+}
+
+@Composable
+private fun GoogleCalendarSettingsCard(
+    status: GoogleCalendarStatus?,
+    isSyncing: Boolean,
+    projects: List<Project>,
+    isServerConfigured: Boolean,
+    onConnect: () -> Unit,
+    onRefreshCalendars: () -> Unit,
+    onSyncNow: () -> Unit,
+    onUpdateSettings: (UpdateGoogleCalendarSettingsRequest) -> Unit,
+    onDisconnect: (deletePushedEvents: Boolean, removePulledBlocks: Boolean) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalRoutineColors.current
+    var showDisconnectDialog by remember { mutableStateOf(false) }
+    var deletePushedOnDisconnect by remember { mutableStateOf(false) }
+    var removePulledOnDisconnect by remember { mutableStateOf(false) }
+    var showDefaultCalMenu by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .tactileCard(RoundedCornerShape(RoutineRadius.XL))
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Google Agenda",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = cs.onSurface,
+                )
+                Text(
+                    text = when {
+                        !isServerConfigured -> "Conecte o servidor primeiro"
+                        status == null -> "Verificando status..."
+                        !status.configuredOnServer -> "Credenciais OAuth não configuradas no servidor"
+                        status.connected -> status.accountEmail ?: "Conectado"
+                        else -> "Desconectado · sync nos dois sentidos"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (status?.connected == true) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(if (status.lastSyncError != null) cs.error else ext.success),
+                )
+            }
+        }
+
+        if (status?.lastSyncError != null) {
+            Text(
+                text = status.lastSyncError!!,
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.error,
+            )
+        }
+
+        if (!isServerConfigured) {
+            Text(
+                text = "Salve a URL e o token do servidor acima para habilitar a sincronização com o Google Agenda.",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+            )
+        } else if (status != null && !status.configuredOnServer) {
+            Text(
+                text = "Preencha GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET no .env do servidor (veja a seção 9 de deployment-home-server.md).",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+            )
+        } else if (status == null || !status.connected) {
+            ExpressiveActionButton(
+                onClick = onConnect,
+                containerColor = cs.primary,
+                contentColor = cs.onPrimary,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    "Conectar Google Agenda",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                )
+            }
+        } else {
+            val s = status.settings
+            val pullable = status.calendars.pullableCalendars()
+            val writable = status.calendars.writableCalendars()
+
+            status.lastSyncAt?.let { ts ->
+                Text(
+                    text = "Última sincronização: $ts",
+                    style = MaterialTheme.typography.labelSmall.tabularMono(ext.monoFont),
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ExpressiveActionButton(
+                    onClick = onSyncNow,
+                    enabled = !isSyncing,
+                    containerColor = cs.primary,
+                    contentColor = cs.onPrimary,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(RoutineIcons.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text(
+                        if (isSyncing) "Sincronizando..." else "Sincronizar agora",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onRefreshCalendars,
+                    enabled = !isSyncing,
+                ) {
+                    Text("Calendários", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            HorizontalDivider(color = ext.divider)
+
+            // Pull toggle + pullable calendars
+            SettingsToggleRow(
+                title = "Puxar do Google → Linity",
+                subtitle = "Eventos com horário viram blocos fixos travados",
+                checked = s.pullEnabled,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings(UpdateGoogleCalendarSettingsRequest(pullEnabled = enabled))
+                },
+            )
+
+            if (s.pullEnabled && pullable.isNotEmpty()) {
+                val activePullIds = pullable.filter { it.pullEnabled }.map { it.calendarId }.toSet()
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Calendários puxados",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = cs.onSurfaceVariant,
+                    )
+                    pullable.forEach { cal ->
+                        val checked = cal.calendarId in activePullIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    val next = if (checked) {
+                                        activePullIds - cal.calendarId
+                                    } else {
+                                        activePullIds + cal.calendarId
+                                    }
+                                    onUpdateSettings(
+                                        UpdateGoogleCalendarSettingsRequest(pullCalendarIds = next.toList()),
+                                    )
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(parseHexColorOrDefault(cal.backgroundColor, cs.primary)),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = cal.summary,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (cal.accessRole == "owner" || cal.accessRole == "writer") {
+                                        "Edição nos dois lados"
+                                    } else {
+                                        "Somente leitura"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = checked,
+                                onCheckedChange = { want ->
+                                    val next = if (want) {
+                                        activePullIds + cal.calendarId
+                                    } else {
+                                        activePullIds - cal.calendarId
+                                    }
+                                    onUpdateSettings(
+                                        UpdateGoogleCalendarSettingsRequest(pullCalendarIds = next.toList()),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = ext.divider)
+
+            // Push toggle + project separation mode
+            SettingsToggleRow(
+                title = "Enviar do Linity → Google",
+                subtitle = "Espelha sua agenda planejada no Google Agenda",
+                checked = s.pushEnabled,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings(UpdateGoogleCalendarSettingsRequest(pushEnabled = enabled))
+                },
+            )
+
+            if (s.pushEnabled) {
+                Text(
+                    text = "Separação de projetos",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = cs.onSurfaceVariant,
+                )
+                SegmentedPillTabs(
+                    labels = listOf("Calendário único", "Por projeto"),
+                    selectedIndex = if (s.pushMode == GooglePushMode.PER_PROJECT) 1 else 0,
+                    onSelect = { idx ->
+                        val nextMode = if (idx == 1) GooglePushMode.PER_PROJECT else GooglePushMode.SINGLE_CALENDAR
+                        if (nextMode != s.pushMode) {
+                            onUpdateSettings(UpdateGoogleCalendarSettingsRequest(pushMode = nextMode))
+                        }
+                    },
+                )
+
+                // Default destination calendar picker
+                val defaultCalLabel = s.defaultPushCalendarId?.let { id ->
+                    status.calendars.firstOrNull { it.calendarId == id }?.summary
+                } ?: "Linity (automático)"
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showDefaultCalMenu = true }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Calendário padrão do Linity",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = cs.onSurface,
+                            )
+                            Text(
+                                text = defaultCalLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text("Alterar", style = MaterialTheme.typography.labelMedium, color = cs.primary)
+                    }
+                    DropdownMenu(
+                        expanded = showDefaultCalMenu,
+                        onDismissRequest = { showDefaultCalMenu = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Linity (criar/usar automático)") },
+                            onClick = {
+                                showDefaultCalMenu = false
+                                onUpdateSettings(
+                                    UpdateGoogleCalendarSettingsRequest(
+                                        updateDefaultPushCalendar = true,
+                                        defaultPushCalendarId = null,
+                                    ),
+                                )
+                            },
+                        )
+                        writable.forEach { cal ->
+                            DropdownMenuItem(
+                                text = { Text(cal.summary) },
+                                onClick = {
+                                    showDefaultCalMenu = false
+                                    onUpdateSettings(
+                                        UpdateGoogleCalendarSettingsRequest(
+                                            updateDefaultPushCalendar = true,
+                                            defaultPushCalendarId = cal.calendarId,
+                                        ),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Per-project explicit calendar mapping overrides
+                if (projects.isNotEmpty()) {
+                    val mapsByProject = remember(status.projectMaps) {
+                        status.projectMaps.associateBy { it.projectId }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Mapeamento por projeto",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = cs.onSurfaceVariant,
+                        )
+                        projects.forEach { project ->
+                            var expanded by remember(project.id) { mutableStateOf(false) }
+                            val mapping = mapsByProject[project.id]
+                            val mappedLabel = when {
+                                mapping == null || !mapping.isExplicitOverride -> {
+                                    if (s.pushMode == GooglePushMode.PER_PROJECT) {
+                                        "Automático (Linity · ${project.name})"
+                                    } else {
+                                        "Padrão ($defaultCalLabel)"
+                                    }
+                                }
+                                else -> status.calendars
+                                    .firstOrNull { it.calendarId == mapping.googleCalendarId }
+                                    ?.summary
+                                    ?: "Calendário vinculado"
+                            }
+                            Box {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { expanded = true }
+                                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = project.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = cs.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = mappedLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Text("Escolher", style = MaterialTheme.typography.labelSmall, color = cs.primary)
+                                }
+                                DropdownMenu(
+                                    expanded = expanded,
+                                    onDismissRequest = { expanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Seguir modo padrão") },
+                                        onClick = {
+                                            expanded = false
+                                            onUpdateSettings(
+                                                UpdateGoogleCalendarSettingsRequest(
+                                                    projectMaps = listOf(
+                                                        ProjectCalendarAssignment(project.id, null),
+                                                    ),
+                                                ),
+                                            )
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Calendário próprio (Linity · ${project.name})") },
+                                        onClick = {
+                                            expanded = false
+                                            onUpdateSettings(
+                                                UpdateGoogleCalendarSettingsRequest(
+                                                    projectMaps = listOf(
+                                                        ProjectCalendarAssignment(project.id, "__auto__"),
+                                                    ),
+                                                ),
+                                            )
+                                        },
+                                    )
+                                    writable.forEach { cal ->
+                                        DropdownMenuItem(
+                                            text = { Text(cal.summary) },
+                                            onClick = {
+                                                expanded = false
+                                                onUpdateSettings(
+                                                    UpdateGoogleCalendarSettingsRequest(
+                                                        projectMaps = listOf(
+                                                            ProjectCalendarAssignment(project.id, cal.calendarId),
+                                                        ),
+                                                    ),
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = ext.divider)
+                Text(
+                    text = "Tipos de blocos enviados",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = cs.onSurfaceVariant,
+                )
+                SettingsToggleRow("Tarefas de projetos", null, s.pushTasks) {
+                    onUpdateSettings(UpdateGoogleCalendarSettingsRequest(pushTasks = it))
+                }
+                SettingsToggleRow("Aulas", null, s.pushCourses) {
+                    onUpdateSettings(UpdateGoogleCalendarSettingsRequest(pushCourses = it))
+                }
+                SettingsToggleRow("Hábitos", null, s.pushHabits) {
+                    onUpdateSettings(UpdateGoogleCalendarSettingsRequest(pushHabits = it))
+                }
+                SettingsToggleRow("Compromissos fixos e Trabalho", null, s.pushFixed) {
+                    onUpdateSettings(UpdateGoogleCalendarSettingsRequest(pushFixed = it))
+                }
+                SettingsToggleRow("Sono", null, s.pushSleep) {
+                    onUpdateSettings(UpdateGoogleCalendarSettingsRequest(pushSleep = it))
+                }
+            }
+
+            HorizontalDivider(color = ext.divider)
+            TextButton(
+                onClick = {
+                    deletePushedOnDisconnect = false
+                    removePulledOnDisconnect = false
+                    showDisconnectDialog = true
+                },
+                modifier = Modifier.align(Alignment.End),
+            ) {
+                Text("Desconectar Google Agenda", color = cs.error)
+            }
+        }
+    }
+
+    if (showDisconnectDialog) {
+        AlertDialog(
+            onDismissRequest = { showDisconnectDialog = false },
+            title = { Text("Desconectar Google Agenda?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "A sincronização será interrompida. Calendários criados no Google nunca são apagados automaticamente.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { deletePushedOnDisconnect = !deletePushedOnDisconnect },
+                    ) {
+                        Checkbox(
+                            checked = deletePushedOnDisconnect,
+                            onCheckedChange = { deletePushedOnDisconnect = it },
+                        )
+                        Text(
+                            "Apagar eventos enviados pelo Linity no Google",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { removePulledOnDisconnect = !removePulledOnDisconnect },
+                    ) {
+                        Checkbox(
+                            checked = removePulledOnDisconnect,
+                            onCheckedChange = { removePulledOnDisconnect = it },
+                        )
+                        Text(
+                            "Remover blocos futuros puxados do Google aqui",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDisconnectDialog = false
+                        onDisconnect(deletePushedOnDisconnect, removePulledOnDisconnect)
+                    },
+                ) {
+                    Text("Desconectar", color = cs.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisconnectDialog = false }) {
+                    Text("Cancelar")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(text = title, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
+            if (!subtitle.isNullOrBlank()) {
+                Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+private fun parseHexColorOrDefault(hex: String?, fallback: Color): Color {
+    val clean = hex?.trim()?.removePrefix("#") ?: return fallback
+    return runCatching {
+        when (clean.length) {
+            6 -> Color(clean.toLong(16) or 0xFF000000L)
+            8 -> Color(clean.toLong(16))
+            else -> fallback
+        }
+    }.getOrDefault(fallback)
 }

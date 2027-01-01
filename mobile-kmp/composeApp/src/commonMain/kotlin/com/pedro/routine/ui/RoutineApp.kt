@@ -271,6 +271,10 @@ fun RoutineApp(
                                     }
                                 },
                                 onToggleBlockLock = { block -> store.setBlockLocked(block.id, !block.isLocked) },
+                                onEditFixedBlock = { id, title, dateLocal, startHhmm, endHhmm ->
+                                    store.updateFixedBlock(id, title, dateLocal, startHhmm, endHhmm)
+                                },
+                                onDeleteFixedBlock = { id -> store.deleteFixedBlock(id) },
                                 onStartFocus = { block -> handleStartFocusBlock(block) },
                                 onApproveProposal = { prop -> store.approveProposal(prop) },
                                 onRejectProposal = { id -> store.rejectProposal(id) },
@@ -308,6 +312,10 @@ fun RoutineApp(
                                 onSelectDate = { store.selectDate(it) },
                                 onToggleHideSleep = { store.toggleHideSleepInWeek() },
                                 onToggleBlockLock = { block -> store.setBlockLocked(block.id, !block.isLocked) },
+                                onEditFixedBlock = { id, title, dateLocal, startHhmm, endHhmm ->
+                                    store.updateFixedBlock(id, title, dateLocal, startHhmm, endHhmm)
+                                },
+                                onDeleteFixedBlock = { id -> store.deleteFixedBlock(id) },
                                 onCompleteBlockSession = { block, mins, wholeTask ->
                                     store.completeBlockSession(block, mins, wholeTask)
                                 },
@@ -519,6 +527,17 @@ fun RoutineApp(
                         onReopenOnboarding = {
                             showSettings = false
                             showOnboarding = true
+                        },
+                        onConnectGoogleCalendar = {
+                            store.requestGoogleAuthUrl { authUrl -> onOpenExternalUrl(authUrl) }
+                        },
+                        onRefreshGoogleCalendars = { store.refreshGoogleCalendars() },
+                        onSyncGoogleCalendar = { store.syncGoogleCalendarNow() },
+                        onUpdateGoogleCalendarSettings = { req ->
+                            store.updateGoogleCalendarSettings(req)
+                        },
+                        onDisconnectGoogleCalendar = { delPushed, remPulled ->
+                            store.disconnectGoogleCalendar(delPushed, remPulled)
                         },
                         pushUiState = pushUiState,
                         onToggleUnifiedPush = onToggleUnifiedPush,

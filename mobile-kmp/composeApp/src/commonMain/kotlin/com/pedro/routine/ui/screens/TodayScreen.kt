@@ -52,7 +52,9 @@ import com.pedro.routine.model.formatDatePt
 import com.pedro.routine.model.formatDurationMinutes
 import com.pedro.routine.model.formatLocalTime
 import com.pedro.routine.model.formatProjectRemainingLabel
+import com.pedro.routine.model.canEditOrDeleteDirectly
 import com.pedro.routine.model.greetingForHourPt
+import com.pedro.routine.model.isGoogleReadOnly
 import com.pedro.routine.model.localDate
 import com.pedro.routine.model.parseInstantOrNull
 import com.pedro.routine.model.sundayWeekDates
@@ -91,6 +93,8 @@ fun TodayScreen(
     onCompleteBlockSession: (TimeBlock, Int, Boolean?) -> Unit,
     onReportBlockDelay: (TimeBlock, Int) -> Unit,
     onToggleBlockLock: (TimeBlock) -> Unit,
+    onEditFixedBlock: (blockId: String, title: String, dateLocal: String, startHhmm: String, endHhmm: String) -> Unit = { _, _, _, _, _ -> },
+    onDeleteFixedBlock: (blockId: String) -> Unit = {},
     onStartFocus: (TimeBlock) -> Unit,
     onApproveProposal: (PendingProposal) -> Unit,
     onRejectProposal: (String) -> Unit,
@@ -924,6 +928,9 @@ fun TodayScreen(
         }
     }
 
+    val readOnlyGoogleBlockIds = remember(state.googleCalendarStatus?.readOnlyBlockIds) {
+        state.googleCalendarStatus?.readOnlyBlockIds?.toSet().orEmpty()
+    }
     inspectingBlock?.let { block ->
         val linkedTask = block.refId?.let { tasksById[it] }
         val linkedProject = linkedTask?.projectId?.let { projectsById[it] }
@@ -931,12 +938,18 @@ fun TodayScreen(
             block = block,
             linkedTask = linkedTask,
             linkedProject = linkedProject,
+            isGoogleReadOnly = block.isGoogleReadOnly(readOnlyGoogleBlockIds),
+            canEditOrDelete = block.canEditOrDeleteDirectly(readOnlyGoogleBlockIds),
             onDismiss = { inspectingBlock = null },
             onStartFocus = { onStartFocus(block) },
             onCompleteBlock = { onCompleteBlockSession(block, block.durationMinutes(), null) },
             onCompleteWholeTask = { onCompleteBlockSession(block, block.durationMinutes(), true) },
             onDelayTask = { extra -> onReportBlockDelay(block, extra) },
             onToggleLock = { onToggleBlockLock(block) },
+            onEditFixedBlock = { title, dateLocal, startHhmm, endHhmm ->
+                onEditFixedBlock(block.id, title, dateLocal, startHhmm, endHhmm)
+            },
+            onDeleteFixedBlock = { onDeleteFixedBlock(block.id) },
         )
     }
 }

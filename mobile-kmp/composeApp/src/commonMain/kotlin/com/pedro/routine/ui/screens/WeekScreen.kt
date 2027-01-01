@@ -62,6 +62,8 @@ import com.pedro.routine.model.formatShortDayMonth
 import com.pedro.routine.model.layoutOverlappingBlocks
 import com.pedro.routine.model.localDate
 import com.pedro.routine.model.monthYearHeaderPt
+import com.pedro.routine.model.canEditOrDeleteDirectly
+import com.pedro.routine.model.isGoogleReadOnly
 import com.pedro.routine.model.sundayWeekDates
 import com.pedro.routine.model.todayLocal
 import com.pedro.routine.model.weekdayShortPt
@@ -91,6 +93,8 @@ fun WeekScreen(
     onSelectDate: (LocalDate) -> Unit,
     onToggleHideSleep: () -> Unit,
     onToggleBlockLock: (TimeBlock) -> Unit,
+    onEditFixedBlock: (blockId: String, title: String, dateLocal: String, startHhmm: String, endHhmm: String) -> Unit = { _, _, _, _, _ -> },
+    onDeleteFixedBlock: (blockId: String) -> Unit = {},
     onCompleteBlockSession: (TimeBlock, Int, Boolean?) -> Unit,
     onReportBlockDelay: (TimeBlock, Int) -> Unit,
     onStartFocus: (TimeBlock) -> Unit,
@@ -392,6 +396,9 @@ fun WeekScreen(
         }
     }
 
+    val readOnlyGoogleBlockIds = remember(state.googleCalendarStatus?.readOnlyBlockIds) {
+        state.googleCalendarStatus?.readOnlyBlockIds?.toSet().orEmpty()
+    }
     inspectingBlock?.let { block ->
         val linkedTask = block.refId?.let { tasksById[it] }
         val linkedProject = linkedTask?.projectId?.let { projectsById[it] }
@@ -399,12 +406,18 @@ fun WeekScreen(
             block = block,
             linkedTask = linkedTask,
             linkedProject = linkedProject,
+            isGoogleReadOnly = block.isGoogleReadOnly(readOnlyGoogleBlockIds),
+            canEditOrDelete = block.canEditOrDeleteDirectly(readOnlyGoogleBlockIds),
             onDismiss = { inspectingBlock = null },
             onStartFocus = { onStartFocus(block) },
             onCompleteBlock = { onCompleteBlockSession(block, block.durationMinutes(), null) },
             onCompleteWholeTask = { onCompleteBlockSession(block, block.durationMinutes(), true) },
             onDelayTask = { extra -> onReportBlockDelay(block, extra) },
             onToggleLock = { onToggleBlockLock(block) },
+            onEditFixedBlock = { title, dateLocal, startHhmm, endHhmm ->
+                onEditFixedBlock(block.id, title, dateLocal, startHhmm, endHhmm)
+            },
+            onDeleteFixedBlock = { onDeleteFixedBlock(block.id) },
         )
     }
 }
