@@ -1142,6 +1142,23 @@ impl RoutineApp {
                                 false,
                             ));
                         }
+                        SseEvent::GoogleCalendarUpdated {
+                            connected,
+                            account_email,
+                            last_sync_error,
+                            ..
+                        } => {
+                            if let Some(err) = last_sync_error {
+                                self.status_banner =
+                                    Some((format!("Google Agenda: {err}"), true));
+                            } else if *connected {
+                                let label = account_email.as_deref().unwrap_or("conectado");
+                                self.status_banner = Some((
+                                    format!("Google Agenda sincronizado ({label})."),
+                                    false,
+                                ));
+                            }
+                        }
                     }
                     Task::batch([
                         fetch_overview_task(self.client.clone()),

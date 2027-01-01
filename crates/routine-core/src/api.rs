@@ -164,4 +164,10 @@ pub enum SseEvent {
     SettingsUpdated {
         settings: crate::settings::AppSettings,
     },
+    GoogleCalendarUpdated {
+        connected: bool,
+        account_email: Option<String>,
+        last_sync_at: Option<DateTime<Utc>>,
+        last_sync_error: Option<String>,
+    },
 }

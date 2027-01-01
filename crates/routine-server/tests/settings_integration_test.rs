@@ -116,6 +116,12 @@ fn test_config() -> AppConfig {
         morning_briefing_time: "07:00".into(),
         evening_checkin_time: "22:30".into(),
         reminder_lead_minutes: 15,
+        google_client_id: String::new(),
+        google_client_secret: String::new(),
+        google_redirect_uri: None,
+        google_sync_interval_secs: 180,
+        google_sync_past_days: 7,
+        google_sync_future_days: 30,
     }
 }
 

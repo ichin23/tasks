@@ -33,6 +33,12 @@ pub struct AppConfig {
     pub reminder_lead_minutes: i64,
     pub morning_briefing_time: String,
     pub evening_checkin_time: String,
+    pub google_client_id: String,
+    pub google_client_secret: String,
+    pub google_redirect_uri: Option<String>,
+    pub google_sync_interval_secs: u64,
+    pub google_sync_past_days: i64,
+    pub google_sync_future_days: i64,
 }
 
 impl AppConfig {
@@ -152,7 +158,54 @@ impl AppConfig {
                 .unwrap_or_else(|_| "07:30".into()),
             evening_checkin_time: env::var("EVENING_CHECKIN_TIME")
                 .unwrap_or_else(|_| "21:30".into()),
+            google_client_id: env::var("GOOGLE_CLIENT_ID")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .unwrap_or_default(),
+            google_client_secret: env::var("GOOGLE_CLIENT_SECRET")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .unwrap_or_default(),
+            google_redirect_uri: env::var("GOOGLE_REDIRECT_URI")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
+            google_sync_interval_secs: env::var("GOOGLE_SYNC_INTERVAL_SECONDS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(180)
+                .max(30),
+            google_sync_past_days: env::var("GOOGLE_SYNC_PAST_DAYS")
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(7)
+                .clamp(1, 90),
+            google_sync_future_days: env::var("GOOGLE_SYNC_FUTURE_DAYS")
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(30)
+                .clamp(1, 180),
         }
+    }
+
+    pub fn resolved_google_redirect_uri(&self) -> Option<String> {
+        if let Some(ref explicit) = self.google_redirect_uri {
+            let trimmed = explicit.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        self.mcp_public_base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|base| format!("{}/oauth/google/callback", base.trim_end_matches('/')))
+    }
+
+    pub fn is_google_calendar_configured(&self) -> bool {
+        !self.google_client_id.trim().is_empty()
+            && !self.google_client_secret.trim().is_empty()
+            && self.resolved_google_redirect_uri().is_some()
     }
 
     pub fn primary_notification_target(&self) -> &str {
@@ -201,6 +254,12 @@ mod tests {
             reminder_lead_minutes: 15,
             morning_briefing_time: "07:30".into(),
             evening_checkin_time: "21:30".into(),
+            google_client_id: String::new(),
+            google_client_secret: String::new(),
+            google_redirect_uri: None,
+            google_sync_interval_secs: 180,
+            google_sync_past_days: 7,
+            google_sync_future_days: 30,
         }
     }
 
@@ -214,5 +273,18 @@ mod tests {
 
         let none = sample_config("none", "routine-p1-abc", "5511@c.us");
         assert_eq!(none.primary_notification_target(), "");
+    }
+
+    #[test]
+    fn google_redirect_uri_falls_back_to_mcp_public_base_url() {
+        let mut cfg = sample_config("ntfy", "", "");
+        cfg.mcp_public_base_url = Some("https://box.tail.ts.net:8443".into());
+        cfg.google_client_id = "cid".into();
+        cfg.google_client_secret = "csec".into();
+        assert_eq!(
+            cfg.resolved_google_redirect_uri().as_deref(),
+            Some("https://box.tail.ts.net:8443/oauth/google/callback")
+        );
+        assert!(cfg.is_google_calendar_configured());
     }
 }
