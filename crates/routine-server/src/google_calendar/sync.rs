@@ -34,11 +34,12 @@ pub struct GoogleCalendarSyncer {
 
 impl GoogleCalendarSyncer {
     pub fn new(service: RoutineService, api: Arc<dyn GoogleCalendarApi>) -> Self {
+        let push_notify = service.google_push_notify.clone();
         Self {
             service,
             api,
             sync_lock: Arc::new(Mutex::new(())),
-            push_notify: Arc::new(Notify::new()),
+            push_notify,
         }
     }
 

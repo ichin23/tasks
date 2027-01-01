@@ -160,3 +160,20 @@ O WAHA fica desativado por padrão. Caso queira voltar a usar WhatsApp na Pessoa
    docker compose --profile waha up -d
    ```
 3. Pareie o QR Code em `http://127.0.0.1:3000/dashboard`.
+
+## 9. Conectar Google Agenda (Sincronização Bidirecional — Ambas as Pessoas)
+
+Cada container salva sua própria conta Google e preferências no próprio SQLite, mas **ambos podem compartilhar a mesma credencial OAuth gratuita** no Google Cloud Console (reaproveitando o caminho `/oauth` que já está exposto no Tailscale Funnel da seção 6 — nenhuma rota nova no Funnel é necessária):
+
+1. No [Google Cloud Console](https://console.cloud.google.com/), crie um projeto (ex.: `linity-home`) e ative a **Google Calendar API**.
+2. Em **OAuth consent screen**:
+   - Escolha **External** e preencha nome do app (`Linity`) e seu e-mail.
+   - *(Dica importante)* Clique em **Publish App** (modo **Production**, sem precisar submeter para verificação formal) para que o `refresh_token` **não expire a cada 7 dias** (no primeiro login cada pessoa clica em *"Avançado → Ir para Linity"* uma única vez).
+3. Em **Credentials → Create Credentials → OAuth client ID → Web application**, adicione as duas **Authorized redirect URIs**:
+   - Pessoa 1: `https://<seu-notebook>.<sua-tailnet>.ts.net/oauth/google/callback`
+   - Pessoa 2: `https://<seu-notebook>.<sua-tailnet>.ts.net:8443/oauth/google/callback`
+4. Coloque o `GOOGLE_CLIENT_ID` e o `GOOGLE_CLIENT_SECRET` no `.env` e no `.env.p2` (o `GOOGLE_REDIRECT_URI` é derivado automaticamente de `MCP_PUBLIC_BASE_URL` em cada container) e reinicie:
+   ```bash
+   docker compose up -d
+   ```
+5. No app Android (**Boas-vindas** ou **Ajustes → Google Agenda**), toque em **Conectar Google Agenda**, escolha quais calendários puxar e se deseja separar projetos em calendários próprios (`Linity · <Projeto>`) ou manter tudo em um único calendário `"Linity"`.

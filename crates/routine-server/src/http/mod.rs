@@ -1,3 +1,4 @@
+mod google_calendar;
 mod hydration;
 mod media;
 mod workouts;
@@ -19,6 +20,7 @@ use routine_core::api::{
     ChatRequest, CreateProjectRequest, CreateTaskRequest, UpsertFixedRoutineRequest,
     UpsertHabitRequest,
 };
+use routine_core::google_calendar::UpdateTimeBlockRequest;
 use routine_core::{
     BlockKind, BlockStatus, FixedRoutine, ParsedTimetable, Priority, Project, ProjectStatus,
     RecurringHabit, Task, TaskStatus, TimeBlock, parse_hhmm,
@@ -33,6 +35,7 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::agent::PersonalAgent;
+use crate::google_calendar::GoogleCalendarSyncer;
 use crate::llm::LlmProvider;
 use crate::messaging::MessagingChannel;
 use crate::messaging::waha::WahaWebhookEvent;
@@ -44,6 +47,7 @@ pub struct AppState {
     pub agent: PersonalAgent,
     pub llm: Arc<dyn LlmProvider>,
     pub messenger: Arc<dyn MessagingChannel>,
+    pub google_sync: GoogleCalendarSyncer,
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -61,7 +65,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/habits", post(post_habit))
         .route("/routines", post(post_fixed_routine))
         .route("/blocks/fixed", post(post_fixed_event))
-        .route("/blocks/{id}", delete(delete_block_route))
+        .route("/blocks/{id}", patch(patch_block_route).delete(delete_block_route))
         .route("/blocks/{id}/lock", patch(patch_block_lock))
         .route("/blocks/{id}/status", patch(patch_block_status))
         .route("/schedule/import-pdf", post(post_import_pdf))
@@ -75,6 +79,7 @@ pub fn build_router(state: AppState) -> Router {
             post(post_register_push).delete(delete_register_push),
         )
         .route("/push/test", post(post_test_push))
+        .nest("/integrations/google", google_calendar::google_calendar_routes())
         .nest("/hydration", hydration::hydration_routes())
         .nest("/media", media::media_routes())
         .nest("/workouts", workouts::workout_routes())
@@ -117,6 +122,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/oauth/token", post(crate::mcp::oauth::post_token))
         .route("/oauth/revoke", post(crate::mcp::oauth::post_revoke))
+        .route(
+            "/oauth/google/callback",
+            get(google_calendar::get_google_oauth_callback),
+        )
         .merge(mcp_routes)
         .route("/webhooks/waha", post(post_waha_webhook))
         .nest("/api/v1", api_routes)
@@ -491,6 +500,7 @@ async fn post_fixed_event(
                 false,
             ),
         };
+    state.google_sync.notify_background_push();
     Ok(Json(json!({
         "block": block,
         "changeset_id": changeset_id,
@@ -500,10 +510,120 @@ async fn post_fixed_event(
     })))
 }
 
+async fn patch_block_route(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateTimeBlockRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(mut block) = state.service.db.get_time_block(id).await? else {
+        return Err(ApiError::NotFound("Bloco não encontrado.".into()));
+    };
+    if block.ref_id.is_some() {
+        return Err(ApiError::BadRequest(
+            "Apenas compromissos fixos avulsos e eventos do Google podem ser editados diretamente aqui."
+                .into(),
+        ));
+    }
+    if state
+        .service
+        .db
+        .is_block_from_read_only_google_calendar(id)
+        .await?
+    {
+        return Err(ApiError::Forbidden(
+            "Este evento pertence a um calendário somente leitura no Google Agenda.".into(),
+        ));
+    }
+
+    if let Some(title) = req.title {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err(ApiError::BadRequest("Título não pode ser vazio.".into()));
+        }
+        block.title = trimmed.to_string();
+    }
+    if let Some(kind) = req.kind {
+        block.kind = kind;
+    }
+
+    let offset = FixedOffset::east_opt(state.service.config.local_tz_offset_minutes * 60)
+        .unwrap_or_else(|| FixedOffset::east_opt(-180 * 60).unwrap());
+    let cur_start = block.start_at.with_timezone(&offset);
+    let cur_end = block.end_at.with_timezone(&offset);
+
+    if req.date_local.is_some() || req.start_hhmm.is_some() || req.end_hhmm.is_some() {
+        let date = match req.date_local {
+            Some(ref d) => NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d")
+                .map_err(|_| ApiError::BadRequest("date_local inválido (use YYYY-MM-DD)".into()))?,
+            None => cur_start.date_naive(),
+        };
+        let start_min = match req.start_hhmm {
+            Some(ref s) => parse_hhmm(s)
+                .ok_or_else(|| ApiError::BadRequest("start_hhmm inválido".into()))?,
+            None => parse_hhmm(&cur_start.format("%H:%M").to_string()).unwrap_or(0),
+        };
+        let end_min = match req.end_hhmm {
+            Some(ref e) => parse_hhmm(e)
+                .ok_or_else(|| ApiError::BadRequest("end_hhmm inválido".into()))?,
+            None => parse_hhmm(&cur_end.format("%H:%M").to_string()).unwrap_or(0),
+        };
+        let start_time =
+            NaiveTime::from_hms_opt((start_min / 60) as u32, (start_min % 60) as u32, 0)
+                .ok_or_else(|| ApiError::BadRequest("horário inicial inválido".into()))?;
+        let end_date = if end_min > start_min {
+            date
+        } else {
+            date + ChronoDuration::days(1)
+        };
+        let end_time =
+            NaiveTime::from_hms_opt(((end_min % 1440) / 60) as u32, (end_min % 60) as u32, 0)
+                .ok_or_else(|| ApiError::BadRequest("horário final inválido".into()))?;
+        block.start_at = offset
+            .from_local_datetime(&date.and_time(start_time))
+            .single()
+            .ok_or_else(|| ApiError::BadRequest("data/hora inicial inválida".into()))?
+            .with_timezone(&Utc);
+        block.end_at = offset
+            .from_local_datetime(&end_date.and_time(end_time))
+            .single()
+            .ok_or_else(|| ApiError::BadRequest("data/hora final inválida".into()))?
+            .with_timezone(&Utc);
+    }
+
+    state.service.db.update_time_block(&block).await?;
+    let _ = state.google_sync.sync_block_updated(block.id).await;
+    let (changeset_id, summary_pt, auto_rescheduled) =
+        match state.service.maybe_auto_reschedule("manual", 14).await? {
+            Some((cs, _, out)) => (Some(cs.id), out.summary_pt, true),
+            None => (
+                None,
+                "Compromisso atualizado (reorganização automática desativada).".to_string(),
+                false,
+            ),
+        };
+    Ok(Json(json!({
+        "block": block,
+        "changeset_id": changeset_id,
+        "summary_pt": summary_pt,
+        "auto_rescheduled": auto_rescheduled
+    })))
+}
+
 async fn delete_block_route(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    if state
+        .service
+        .db
+        .is_block_from_read_only_google_calendar(id)
+        .await?
+    {
+        return Err(ApiError::Forbidden(
+            "Este evento pertence a um calendário somente leitura no Google Agenda.".into(),
+        ));
+    }
+    let _ = state.google_sync.sync_block_deleted(id).await;
     let deleted = state.service.db.delete_time_block(id).await?;
     let (changeset_id, summary_pt, auto_rescheduled) =
         match state.service.maybe_auto_reschedule("manual", 14).await? {
@@ -514,6 +634,7 @@ async fn delete_block_route(
                 false,
             ),
         };
+    state.google_sync.notify_background_push();
     Ok(Json(json!({
         "deleted": deleted,
         "changeset_id": changeset_id,
@@ -869,6 +990,8 @@ async fn post_waha_webhook(
 
 enum ApiError {
     BadRequest(String),
+    Forbidden(String),
+    NotFound(String),
     Internal(anyhow::Error),
 }
 
@@ -887,7 +1010,15 @@ impl From<serde_json::Error> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         match self {
-            ApiError::BadRequest(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+            ApiError::BadRequest(msg) => {
+                (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+            }
+            ApiError::Forbidden(msg) => {
+                (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response()
+            }
+            ApiError::NotFound(msg) => {
+                (StatusCode::NOT_FOUND, Json(json!({ "error": msg }))).into_response()
+            }
             ApiError::Internal(err) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": err.to_string() })),

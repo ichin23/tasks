@@ -157,6 +157,10 @@ async fn setup_test_app(
         agent,
         llm,
         messenger: messenger.clone(),
+        google_sync: routine_server::google_calendar::GoogleCalendarSyncer::new(
+            service.clone(),
+            Arc::new(routine_server::google_calendar::client::ReqwestGoogleCalendarClient::new()),
+        ),
     };
     (build_router(state), service, messenger)
 }

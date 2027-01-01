@@ -14,6 +14,7 @@ use routine_core::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::google_calendar::GoogleCalendarSyncer;
 use crate::llm::{LlmMessage, LlmProvider, LlmTurn, ToolCall, ToolSpec};
 use crate::service::RoutineService;
 
@@ -21,11 +22,21 @@ use crate::service::RoutineService;
 pub struct PersonalAgent {
     service: RoutineService,
     llm: Arc<dyn LlmProvider>,
+    google_sync: Option<GoogleCalendarSyncer>,
 }
 
 impl PersonalAgent {
     pub fn new(service: RoutineService, llm: Arc<dyn LlmProvider>) -> Self {
-        Self { service, llm }
+        Self {
+            service,
+            llm,
+            google_sync: None,
+        }
+    }
+
+    pub fn with_google_sync(mut self, google_sync: GoogleCalendarSyncer) -> Self {
+        self.google_sync = Some(google_sync);
+        self
     }
 
     pub async fn handle_message(&self, source: &str, user_text: &str) -> Result<ChatResponse> {
@@ -1020,6 +1031,9 @@ Propostas pendentes de aprovação:
                     status: BlockStatus::Planned,
                 };
                 self.service.db.insert_time_block(&block).await?;
+                if let Some(ref gs) = self.google_sync {
+                    gs.notify_background_push();
+                }
                 let (cs_id, proposal, summary_pt, auto_rescheduled) =
                     match self.service.maybe_auto_reschedule(source, 14).await? {
                         Some((cs, prop, out)) => (Some(cs.id), prop, out.summary_pt, true),
@@ -1052,9 +1066,141 @@ Propostas pendentes de aprovação:
                     cs_id,
                 ))
             }
+            "update_fixed_event" => {
+                let block_id = parse_uuid_arg(args, "block_id")?;
+                let Some(mut block) = self.service.db.get_time_block(block_id).await? else {
+                    anyhow::bail!("Bloco não encontrado: {block_id}");
+                };
+                if block.ref_id.is_some() {
+                    anyhow::bail!(
+                        "Apenas compromissos fixos avulsos e eventos do Google podem ser editados com update_fixed_event."
+                    );
+                }
+                if self
+                    .service
+                    .db
+                    .is_block_from_read_only_google_calendar(block_id)
+                    .await?
+                {
+                    anyhow::bail!(
+                        "Este evento pertence a um calendário somente leitura no Google Agenda."
+                    );
+                }
+
+                if let Some(t) = args["title"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    block.title = t.to_string();
+                }
+                if let Some(k) = args["kind"].as_str() {
+                    block.kind = match k {
+                        "work" => BlockKind::Work,
+                        "task" => BlockKind::Task,
+                        "class" => BlockKind::Class,
+                        _ => BlockKind::Personal,
+                    };
+                }
+
+                let offset = FixedOffset::east_opt(self.service.config.local_tz_offset_minutes * 60)
+                    .unwrap_or_else(|| FixedOffset::east_opt(-180 * 60).unwrap());
+                let cur_start = block.start_at.with_timezone(&offset);
+                let cur_end = block.end_at.with_timezone(&offset);
+
+                if args.get("date_local").and_then(Value::as_str).is_some()
+                    || args.get("start_hhmm").and_then(Value::as_str).is_some()
+                    || args.get("end_hhmm").and_then(Value::as_str).is_some()
+                {
+                    let date = match args["date_local"].as_str() {
+                        Some(d) => NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d")
+                            .map_err(|_| anyhow::anyhow!("date_local inválido: {d}"))?,
+                        None => cur_start.date_naive(),
+                    };
+                    let start_min = match args["start_hhmm"].as_str() {
+                        Some(s) => parse_hhmm(s)
+                            .ok_or_else(|| anyhow::anyhow!("start_hhmm inválido: {s}"))?,
+                        None => parse_hhmm(&cur_start.format("%H:%M").to_string()).unwrap_or(0),
+                    };
+                    let end_min = match args["end_hhmm"].as_str() {
+                        Some(e) => parse_hhmm(e)
+                            .ok_or_else(|| anyhow::anyhow!("end_hhmm inválido: {e}"))?,
+                        None => parse_hhmm(&cur_end.format("%H:%M").to_string()).unwrap_or(0),
+                    };
+                    let start_time =
+                        NaiveTime::from_hms_opt((start_min / 60) as u32, (start_min % 60) as u32, 0)
+                            .ok_or_else(|| anyhow::anyhow!("horário inicial inválido"))?;
+                    let end_date = if end_min > start_min {
+                        date
+                    } else {
+                        date + Duration::days(1)
+                    };
+                    let end_time = NaiveTime::from_hms_opt(
+                        ((end_min % 1440) / 60) as u32,
+                        (end_min % 60) as u32,
+                        0,
+                    )
+                    .ok_or_else(|| anyhow::anyhow!("horário final inválido"))?;
+                    block.start_at = offset
+                        .from_local_datetime(&date.and_time(start_time))
+                        .single()
+                        .ok_or_else(|| anyhow::anyhow!("data/hora inicial inválida"))?
+                        .with_timezone(&Utc);
+                    block.end_at = offset
+                        .from_local_datetime(&end_date.and_time(end_time))
+                        .single()
+                        .ok_or_else(|| anyhow::anyhow!("data/hora final inválida"))?
+                        .with_timezone(&Utc);
+                }
+
+                self.service.db.update_time_block(&block).await?;
+                if let Some(ref gs) = self.google_sync {
+                    let _ = gs.sync_block_updated(block.id).await;
+                }
+                let (cs_id, summary_pt, auto_rescheduled) =
+                    match self.service.maybe_auto_reschedule(source, 14).await? {
+                        Some((cs, _, out)) => (Some(cs.id), out.summary_pt, true),
+                        None => (
+                            None,
+                            "Compromisso atualizado (reorganização automática desativada)."
+                                .to_string(),
+                            false,
+                        ),
+                    };
+                let start_local = block.start_at.with_timezone(&offset);
+                let end_local = block.end_at.with_timezone(&offset);
+                Ok((
+                    json!({
+                        "fixed_event": {
+                            "id": block.id,
+                            "title": block.title,
+                            "kind": block.kind.as_str(),
+                            "date_local": start_local.format("%Y-%m-%d").to_string(),
+                            "start_local": start_local.format("%H:%M").to_string(),
+                            "end_local": end_local.format("%H:%M").to_string(),
+                        },
+                        "changeset_id": cs_id,
+                        "summary_pt": summary_pt,
+                        "auto_rescheduled": auto_rescheduled
+                    }),
+                    cs_id,
+                ))
+            }
             "delete_fixed_event" => {
                 let block_id = parse_uuid_arg(args, "block_id")?;
+                if self
+                    .service
+                    .db
+                    .is_block_from_read_only_google_calendar(block_id)
+                    .await?
+                {
+                    anyhow::bail!(
+                        "Este evento pertence a um calendário somente leitura no Google Agenda."
+                    );
+                }
+                if let Some(ref gs) = self.google_sync {
+                    let _ = gs.sync_block_deleted(block_id).await;
+                }
                 let deleted = self.service.db.delete_time_block(block_id).await?;
+                if let Some(ref gs) = self.google_sync {
+                    gs.notify_background_push();
+                }
                 let (cs_id, summary_pt, auto_rescheduled) =
                     match self.service.maybe_auto_reschedule(source, 14).await? {
                         Some((cs, _, out)) => (Some(cs.id), out.summary_pt, true),
@@ -1773,6 +1919,22 @@ pub fn build_tool_specs() -> Vec<ToolSpec> {
                     "task_id": { "type": "string", "description": "UUID opcional de uma tarefa existente se estiver travando-a neste horário" }
                 },
                 "required": ["title", "date_local", "start_hhmm", "end_hhmm"]
+            }),
+        },
+        ToolSpec {
+            name: "update_fixed_event".into(),
+            description: "Atualiza título, data, horário ou tipo de um compromisso fixo avulso ou evento sincronizado do Google Agenda pelo block_id (propaga a alteração de volta para o Google Agenda quando conectado).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "block_id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "date_local": { "type": "string", "description": "Data local YYYY-MM-DD" },
+                    "start_hhmm": { "type": "string", "description": "Horário inicial HH:MM 24h" },
+                    "end_hhmm": { "type": "string", "description": "Horário final HH:MM 24h" },
+                    "kind": { "type": "string", "enum": ["personal", "work"] }
+                },
+                "required": ["block_id"]
             }),
         },
         ToolSpec {

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use anyhow::{Context, Result, bail};
 use chrono::{FixedOffset, Utc};
 use routine_core::api::{ScheduleOverview, SseEvent};
@@ -6,7 +8,7 @@ use routine_core::{
     BlockStatus, ChangeSet, ParsedTimetable, PendingProposal, ProposalKind, ProposalPayload,
     ProposalStatus, SchedulerInput, SchedulerOutput, schedule_horizon,
 };
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, broadcast};
 use uuid::Uuid;
 
 use crate::config::AppConfig;
@@ -19,6 +21,7 @@ pub struct RoutineService {
     pub config: AppConfig,
     pub events_tx: broadcast::Sender<SseEvent>,
     pub oauth_limiter: OAuthPasswordLimiter,
+    pub google_push_notify: Arc<Notify>,
 }
 
 impl RoutineService {
@@ -29,6 +32,7 @@ impl RoutineService {
             config,
             events_tx,
             oauth_limiter: OAuthPasswordLimiter::default(),
+            google_push_notify: Arc::new(Notify::new()),
         }
     }
 
@@ -113,6 +117,9 @@ impl RoutineService {
             changeset_id: Some(cs.id),
             summary_pt: out.summary_pt.clone(),
         });
+        if source != "google_sync" {
+            self.google_push_notify.notify_one();
+        }
 
         let mut proposal = None;
         if !out.class_skip_proposals.is_empty() {
@@ -307,6 +314,7 @@ impl RoutineService {
                 changeset_id: Some(cs.id),
                 summary_pt: format!("Alteração desfeita: {}", cs.summary_pt),
             });
+            self.google_push_notify.notify_one();
         }
         Ok(reverted)
     }

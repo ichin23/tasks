@@ -107,6 +107,10 @@ async fn setup_oauth_app(
         agent,
         llm,
         messenger,
+        google_sync: routine_server::google_calendar::GoogleCalendarSyncer::new(
+            service.clone(),
+            Arc::new(routine_server::google_calendar::client::ReqwestGoogleCalendarClient::new()),
+        ),
     };
     (build_router(state), service)
 }

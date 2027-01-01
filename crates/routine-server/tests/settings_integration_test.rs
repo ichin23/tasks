@@ -137,6 +137,10 @@ async fn setup() -> (axum::Router, RoutineService, PersonalAgent, Arc<RecordingM
         agent: agent.clone(),
         llm,
         messenger: messenger.clone(),
+        google_sync: routine_server::google_calendar::GoogleCalendarSyncer::new(
+            service.clone(),
+            Arc::new(routine_server::google_calendar::client::ReqwestGoogleCalendarClient::new()),
+        ),
     });
     (router, service, agent, messenger)
 }
