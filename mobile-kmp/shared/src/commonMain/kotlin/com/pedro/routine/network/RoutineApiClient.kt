@@ -8,6 +8,15 @@ import com.pedro.routine.model.ChatResponse
 import com.pedro.routine.model.CreateMediaItemRequest
 import com.pedro.routine.model.CreateProjectRequest
 import com.pedro.routine.model.CreateTaskRequest
+import com.pedro.routine.model.DisconnectGoogleCalendarRequest
+import com.pedro.routine.model.GoogleAuthUrlResponse
+import com.pedro.routine.model.GoogleCalendarStatus
+import com.pedro.routine.model.GooglePushMode
+import com.pedro.routine.model.GoogleSyncResponse
+import com.pedro.routine.model.UpdateGoogleCalendarSettingsRequest
+import com.pedro.routine.model.UpdateTimeBlockRequest
+import com.pedro.routine.model.UpdateTimeBlockResponse
+import kotlinx.serialization.json.buildJsonArray
 import com.pedro.routine.model.DeleteMediaItemResponse
 import com.pedro.routine.model.ExerciseHistoryResponse
 import com.pedro.routine.model.HealthResponse
@@ -584,6 +593,118 @@ class RoutineApiClient(
             setBody(TestPushBody(endpoint = endpoint))
         }
         return decodeOrThrow(resp)
+    }
+
+    // ── Google Calendar Integration & Direct Fixed-Block Editing ───────────
+
+    suspend fun googleCalendarStatus(): GoogleCalendarStatus {
+        val resp = client.get("$normalizedBaseUrl/api/v1/integrations/google/status") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun createGoogleAuthUrl(): GoogleAuthUrlResponse {
+        val resp = client.post("$normalizedBaseUrl/api/v1/integrations/google/auth-url") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun updateGoogleCalendarSettings(
+        req: UpdateGoogleCalendarSettingsRequest,
+    ): GoogleCalendarStatus {
+        val payload = buildJsonObject {
+            req.enabled?.let { put("enabled", JsonPrimitive(it)) }
+            req.pullEnabled?.let { put("pull_enabled", JsonPrimitive(it)) }
+            req.pushEnabled?.let { put("push_enabled", JsonPrimitive(it)) }
+            req.pushMode?.let {
+                val wire = if (it == GooglePushMode.PER_PROJECT) "per_project" else "single_calendar"
+                put("push_mode", JsonPrimitive(wire))
+            }
+            if (req.updateDefaultPushCalendar) {
+                put(
+                    "default_push_calendar_id",
+                    if (req.defaultPushCalendarId != null) JsonPrimitive(req.defaultPushCalendarId) else JsonNull,
+                )
+            }
+            req.pushTasks?.let { put("push_tasks", JsonPrimitive(it)) }
+            req.pushCourses?.let { put("push_courses", JsonPrimitive(it)) }
+            req.pushHabits?.let { put("push_habits", JsonPrimitive(it)) }
+            req.pushFixed?.let { put("push_fixed", JsonPrimitive(it)) }
+            req.pushSleep?.let { put("push_sleep", JsonPrimitive(it)) }
+            req.pullCalendarIds?.let { ids ->
+                put("pull_calendar_ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
+            }
+            req.projectMaps?.let { maps ->
+                put(
+                    "project_maps",
+                    buildJsonArray {
+                        maps.forEach { m ->
+                            add(
+                                buildJsonObject {
+                                    put("project_id", JsonPrimitive(m.projectId))
+                                    put(
+                                        "google_calendar_id",
+                                        if (m.googleCalendarId != null) JsonPrimitive(m.googleCalendarId) else JsonNull,
+                                    )
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+        }
+        val resp = client.patch("$normalizedBaseUrl/api/v1/integrations/google/settings") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(payload)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun refreshGoogleCalendars(): GoogleCalendarStatus {
+        val resp = client.post("$normalizedBaseUrl/api/v1/integrations/google/calendars/refresh") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun syncGoogleCalendarNow(): GoogleSyncResponse {
+        val resp = client.post("$normalizedBaseUrl/api/v1/integrations/google/sync") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun disconnectGoogleCalendar(
+        req: DisconnectGoogleCalendarRequest,
+    ): GoogleCalendarStatus {
+        val resp = client.post("$normalizedBaseUrl/api/v1/integrations/google/disconnect") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun updateTimeBlock(
+        blockId: String,
+        req: UpdateTimeBlockRequest,
+    ): UpdateTimeBlockResponse {
+        val resp = client.patch("$normalizedBaseUrl/api/v1/blocks/$blockId") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun deleteTimeBlock(blockId: String) {
+        val resp = client.delete("$normalizedBaseUrl/api/v1/blocks/$blockId") {
+            header(HttpHeaders.Authorization, authHeaderValue)
+        }
+        ensureSuccess(resp)
     }
 
     /** Resilient SSE stream emitting live events from `/api/v1/events` with automatic reconnect. */

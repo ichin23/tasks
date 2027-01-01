@@ -505,6 +505,14 @@ sealed interface SseEvent {
         val settings: AppSettings,
     ) : SseEvent
 
+    @Serializable
+    data class GoogleCalendarUpdated(
+        val connected: Boolean,
+        @SerialName("account_email") val accountEmail: String? = null,
+        @SerialName("last_sync_at") val lastSyncAt: String? = null,
+        @SerialName("last_sync_error") val lastSyncError: String? = null,
+    ) : SseEvent
+
     companion object {
         fun decodeFromJson(rawJson: String): SseEvent? {
             val env = runCatching { RoutineJson.decodeFromString<SseEnvelope>(rawJson) }.getOrNull()
@@ -517,6 +525,7 @@ sealed interface SseEvent {
                     "reminder" -> RoutineJson.decodeFromJsonElement<Reminder>(env.data)
                     "hydration_updated" -> RoutineJson.decodeFromJsonElement<HydrationUpdated>(env.data)
                     "settings_updated" -> RoutineJson.decodeFromJsonElement<SettingsUpdated>(env.data)
+                    "google_calendar_updated" -> RoutineJson.decodeFromJsonElement<GoogleCalendarUpdated>(env.data)
                     else -> null
                 }
             }.getOrNull()

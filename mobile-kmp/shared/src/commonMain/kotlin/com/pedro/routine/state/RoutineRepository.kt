@@ -8,8 +8,12 @@ import com.pedro.routine.model.ChatMessageDto
 import com.pedro.routine.model.CreateMediaItemRequest
 import com.pedro.routine.model.CreateProjectRequest
 import com.pedro.routine.model.CreateTaskRequest
+import com.pedro.routine.model.DisconnectGoogleCalendarRequest
 import com.pedro.routine.model.FeatureModules
+import com.pedro.routine.model.GoogleCalendarStatus
 import com.pedro.routine.model.HydrationStatus
+import com.pedro.routine.model.UpdateGoogleCalendarSettingsRequest
+import com.pedro.routine.model.UpdateTimeBlockRequest
 import com.pedro.routine.model.LogWaterRequest
 import com.pedro.routine.model.MediaCounts
 import com.pedro.routine.model.MediaItem
@@ -90,6 +94,8 @@ data class RoutineUiState(
     val mediaCounts: MediaCounts = MediaCounts(),
     val hydration: HydrationStatus? = null,
     val appSettings: AppSettings? = null,
+    val googleCalendarStatus: GoogleCalendarStatus? = null,
+    val isSyncingGoogleCalendar: Boolean = false,
 ) {
     val effectiveAutoReschedule: Boolean
         get() = appSettings?.autoRescheduleEnabled ?: config.autoRescheduleEnabled
@@ -221,6 +227,7 @@ class RoutineStore(
                 val workouts = runCatching { client.workoutDashboard() }.getOrElse { _state.value.workoutDashboard }
                 val mediaResp = runCatching { client.listMediaItems(status = "all") }.getOrNull()
                 val hydrationResp = runCatching { client.hydrationStatus() }.getOrNull()
+                val googleCalResp = runCatching { client.googleCalendarStatus() }.getOrNull()
                 val pdfProposal = ov.pendingProposals.firstOrNull { it.payload is ProposalPayload.PdfImport }
                 if (syncedSettings != null) {
                     val mergedCfg = _state.value.config.copy(
@@ -258,6 +265,7 @@ class RoutineStore(
                         mediaCounts = mediaResp?.counts ?: current.mediaCounts,
                         hydration = hydrationResp ?: current.hydration,
                         appSettings = syncedSettings ?: current.appSettings,
+                        googleCalendarStatus = googleCalResp ?: current.googleCalendarStatus,
                         editingPdfProposalId = current.editingPdfProposalId ?: pdfProposal?.id,
                         editingTimetable = current.editingTimetable
                             ?: (pdfProposal?.payload as? ProposalPayload.PdfImport)?.timetable,
@@ -1750,6 +1758,266 @@ class RoutineStore(
                         appSettings = updated,
                     )
                 }
+            }
+
+            is SseEvent.GoogleCalendarUpdated -> {
+                refreshGoogleCalendarStatus()
+                if (event.lastSyncError != null) {
+                    _state.update {
+                        it.copy(
+                            banner = BannerFeedback(
+                                message = "Google Agenda: ${event.lastSyncError}",
+                                isError = true,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Google Calendar Integration & Fixed Block Actions ─────────────────
+
+    fun refreshGoogleCalendarStatus(serverUrlOverride: String? = null, authTokenOverride: String? = null) {
+        scope.launch {
+            val client = if (serverUrlOverride != null && authTokenOverride != null) {
+                val cleanUrl = serverUrlOverride.trim().trimEnd('/')
+                val cleanTok = authTokenOverride.trim()
+                if (cleanUrl.isBlank() || cleanTok.isBlank()) return@launch
+                RoutineApiClient(cleanUrl, cleanTok)
+            } else {
+                apiClient ?: return@launch
+            }
+            val tempClient = serverUrlOverride != null && authTokenOverride != null
+            try {
+                val status = client.googleCalendarStatus()
+                _state.update { it.copy(googleCalendarStatus = status) }
+            } catch (_: Throwable) {
+                // Non-fatal: older servers or offline state
+            } finally {
+                if (tempClient) client.close()
+            }
+        }
+    }
+
+    fun requestGoogleAuthUrl(
+        serverUrlOverride: String? = null,
+        authTokenOverride: String? = null,
+        onUrlReady: (String) -> Unit,
+    ) {
+        scope.launch {
+            val tempClient = serverUrlOverride != null && authTokenOverride != null
+            val client = if (tempClient) {
+                RoutineApiClient(
+                    serverUrlOverride.trim().trimEnd('/'),
+                    authTokenOverride.trim(),
+                )
+            } else {
+                apiClient ?: run {
+                    showError("Conecte o servidor primeiro para vincular o Google Agenda.")
+                    return@launch
+                }
+            }
+            try {
+                val resp = client.createGoogleAuthUrl()
+                onUrlReady(resp.authUrl)
+            } catch (t: Throwable) {
+                showError("Não foi possível iniciar login no Google: ${t.message}")
+            } finally {
+                if (tempClient) client.close()
+            }
+        }
+    }
+
+    fun updateGoogleCalendarSettings(
+        req: UpdateGoogleCalendarSettingsRequest,
+        syncAfter: Boolean = false,
+        serverUrlOverride: String? = null,
+        authTokenOverride: String? = null,
+    ) {
+        scope.launch {
+            val tempClient = serverUrlOverride != null && authTokenOverride != null
+            val client = if (tempClient) {
+                RoutineApiClient(
+                    serverUrlOverride.trim().trimEnd('/'),
+                    authTokenOverride.trim(),
+                )
+            } else {
+                apiClient ?: return@launch
+            }
+            _state.update { it.copy(isSyncingGoogleCalendar = syncAfter) }
+            try {
+                val updated = client.updateGoogleCalendarSettings(req)
+                _state.update { it.copy(googleCalendarStatus = updated) }
+                if (syncAfter) {
+                    val syncResp = client.syncGoogleCalendarNow()
+                    val ov = runCatching { client.overview() }.getOrNull()
+                    _state.update { current ->
+                        current.copy(
+                            googleCalendarStatus = syncResp.status,
+                            overview = ov ?: current.overview,
+                            isSyncingGoogleCalendar = false,
+                            banner = BannerFeedback(
+                                "Google Agenda sincronizado (+${syncResp.summary.pulledUpserted} puxados, +${syncResp.summary.pushedCreated} enviados).",
+                            ),
+                        )
+                    }
+                } else {
+                    val ov = runCatching { client.overview() }.getOrNull()
+                    _state.update { current ->
+                        current.copy(
+                            overview = ov ?: current.overview,
+                            isSyncingGoogleCalendar = false,
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(
+                        isSyncingGoogleCalendar = false,
+                        banner = BannerFeedback("Erro ao atualizar Google Agenda: ${t.message}", isError = true),
+                    )
+                }
+            } finally {
+                if (tempClient) client.close()
+            }
+        }
+    }
+
+    fun refreshGoogleCalendars() {
+        val client = apiClient ?: return
+        scope.launch {
+            _state.update { it.copy(isSyncingGoogleCalendar = true) }
+            try {
+                val updated = client.refreshGoogleCalendars()
+                _state.update {
+                    it.copy(
+                        googleCalendarStatus = updated,
+                        isSyncingGoogleCalendar = false,
+                        banner = BannerFeedback("Lista de calendários do Google atualizada."),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(
+                        isSyncingGoogleCalendar = false,
+                        banner = BannerFeedback("Falha ao atualizar calendários: ${t.message}", isError = true),
+                    )
+                }
+            }
+        }
+    }
+
+    fun syncGoogleCalendarNow() {
+        val client = apiClient ?: return
+        scope.launch {
+            _state.update { it.copy(isSyncingGoogleCalendar = true) }
+            try {
+                val resp = client.syncGoogleCalendarNow()
+                val ov = runCatching { client.overview() }.getOrNull()
+                _state.update { current ->
+                    current.copy(
+                        googleCalendarStatus = resp.status,
+                        overview = ov ?: current.overview,
+                        isSyncingGoogleCalendar = false,
+                        banner = BannerFeedback(
+                            "Google Agenda sincronizado (${resp.summary.pulledUpserted} puxados, ${resp.summary.pushedCreated + resp.summary.pushedUpdated} enviados).",
+                        ),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(
+                        isSyncingGoogleCalendar = false,
+                        banner = BannerFeedback("Erro na sincronização com o Google: ${t.message}", isError = true),
+                    )
+                }
+            }
+        }
+    }
+
+    fun disconnectGoogleCalendar(deletePushedEvents: Boolean, removePulledBlocks: Boolean) {
+        val client = apiClient ?: return
+        scope.launch {
+            _state.update { it.copy(isSyncingGoogleCalendar = true) }
+            try {
+                val status = client.disconnectGoogleCalendar(
+                    DisconnectGoogleCalendarRequest(
+                        deletePushedEvents = deletePushedEvents,
+                        removePulledBlocks = removePulledBlocks,
+                    ),
+                )
+                val ov = runCatching { client.overview() }.getOrNull()
+                _state.update { current ->
+                    current.copy(
+                        googleCalendarStatus = status,
+                        overview = ov ?: current.overview,
+                        isSyncingGoogleCalendar = false,
+                        banner = BannerFeedback("Google Agenda desconectado."),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(
+                        isSyncingGoogleCalendar = false,
+                        banner = BannerFeedback("Erro ao desconectar Google Agenda: ${t.message}", isError = true),
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateFixedBlock(
+        blockId: String,
+        title: String,
+        dateLocal: String,
+        startHhmm: String,
+        endHhmm: String,
+    ) {
+        val client = apiClient ?: return
+        scope.launch {
+            try {
+                val resp = client.updateTimeBlock(
+                    blockId = blockId,
+                    req = UpdateTimeBlockRequest(
+                        title = title.trim(),
+                        dateLocal = dateLocal.trim(),
+                        startHhmm = startHhmm.trim(),
+                        endHhmm = endHhmm.trim(),
+                    ),
+                )
+                val ov = runCatching { client.overview() }.getOrNull()
+                _state.update { current ->
+                    current.copy(
+                        overview = ov ?: current.overview,
+                        banner = BannerFeedback(
+                            message = resp.summaryPt.ifBlank { "Compromisso atualizado." },
+                            showUndo = resp.changesetId != null,
+                        ),
+                    )
+                }
+            } catch (t: Throwable) {
+                showError("Não foi possível atualizar o compromisso: ${t.message}")
+            }
+        }
+    }
+
+    fun deleteFixedBlock(blockId: String) {
+        val client = apiClient ?: return
+        scope.launch {
+            try {
+                client.deleteTimeBlock(blockId)
+                val ov = runCatching { client.overview() }.getOrNull()
+                val gcal = runCatching { client.googleCalendarStatus() }.getOrNull()
+                _state.update { current ->
+                    current.copy(
+                        overview = ov ?: current.overview,
+                        googleCalendarStatus = gcal ?: current.googleCalendarStatus,
+                        banner = BannerFeedback("Compromisso removido."),
+                    )
+                }
+            } catch (t: Throwable) {
+                showError("Não foi possível remover o compromisso: ${t.message}")
             }
         }
     }
