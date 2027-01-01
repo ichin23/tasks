@@ -5,14 +5,18 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,7 +55,12 @@ import com.pedro.routine.model.ProjectStatus
 import com.pedro.routine.model.UpdateGoogleCalendarSettingsRequest
 import com.pedro.routine.model.pullableCalendars
 import com.pedro.routine.model.writableCalendars
+import com.pedro.routine.notifications.LocalNotificationPrefs
+import com.pedro.routine.notifications.isValidHhMm
 import com.pedro.routine.state.ConnectionStatus
+import kotlinx.datetime.Instant
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 import com.pedro.routine.state.RoutineAppConfig
 import com.pedro.routine.state.RoutineUiState
 import com.pedro.routine.ui.components.appModuleIcon
@@ -64,15 +73,16 @@ import com.pedro.routine.ui.theme.TactileCircleIconButton
 import com.pedro.routine.ui.theme.tactileCard
 import com.pedro.routine.ui.theme.tabularMono
 
-data class UnifiedPushUiState(
-    val enabled: Boolean = false,
+data class LocalNotificationUiState(
+    val prefs: LocalNotificationPrefs = LocalNotificationPrefs(),
     val hasNotificationPermission: Boolean = true,
-    val distributor: String? = null,
-    val endpoint: String? = null,
-    val syncedWithCurrentServer: Boolean = false,
+    val canScheduleExactAlarms: Boolean = true,
+    val scheduledCount: Int = 0,
+    val nextHydrationReminderEpochMs: Long? = null,
+    val lastSyncEpochMs: Long? = null,
+    val isSyncing: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
-    val isTesting: Boolean = false,
 )
 
 @Composable
@@ -84,16 +94,20 @@ fun SettingsScreen(
     onToggleHideSleep: () -> Unit,
     onSetAutoReschedule: (Boolean) -> Unit = {},
     onToggleModule: (AppModule, Boolean) -> Unit = { _, _ -> },
+    onToggleHydrationReminders: (Boolean) -> Unit = {},
     onReopenOnboarding: () -> Unit = {},
     onConnectGoogleCalendar: () -> Unit = {},
     onRefreshGoogleCalendars: () -> Unit = {},
     onSyncGoogleCalendar: () -> Unit = {},
     onUpdateGoogleCalendarSettings: (UpdateGoogleCalendarSettingsRequest) -> Unit = {},
     onDisconnectGoogleCalendar: (deletePushedEvents: Boolean, removePulledBlocks: Boolean) -> Unit = { _, _ -> },
-    pushUiState: UnifiedPushUiState? = null,
-    onToggleUnifiedPush: (Boolean) -> Unit = {},
-    onSendTestPush: () -> Unit = {},
+    localNotificationUiState: LocalNotificationUiState? = null,
+    onToggleLocalNotifications: (Boolean) -> Unit = {},
+    onUpdateLocalNotificationPrefs: ((LocalNotificationPrefs) -> LocalNotificationPrefs) -> Unit = {},
+    onSendTestNotification: () -> Unit = {},
+    onSyncNotificationsNow: () -> Unit = {},
     onOpenNotificationSettings: () -> Unit = {},
+    onOpenExactAlarmSettings: () -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalRoutineColors.current
@@ -357,152 +371,21 @@ fun SettingsScreen(
             }
         }
 
-        if (pushUiState != null) {
-            item(key = "unifiedpush_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .tactileCard(RoundedCornerShape(RoutineRadius.XL))
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Notificações Push",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = cs.onSurface,
-                        )
-                        val (dotColor, badgeText) = when {
-                            pushUiState.enabled && pushUiState.syncedWithCurrentServer && pushUiState.hasNotificationPermission ->
-                                ext.success to "UnifiedPush ativo"
-                            pushUiState.enabled && !pushUiState.hasNotificationPermission ->
-                                cs.error to "Sem permissão"
-                            pushUiState.enabled ->
-                                cs.tertiary to "Sincronizando"
-                            pushUiState.distributor == null ->
-                                cs.outline to "Sem distribuidor"
-                            else ->
-                                cs.outline to "Desativado"
-                        }
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(cs.surfaceContainerHighest)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotColor))
-                            Text(
-                                text = badgeText,
-                                style = MaterialTheme.typography.labelSmall.tabularMono(ext.monoFont),
-                                color = cs.onSurfaceVariant,
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Receber lembretes via UnifiedPush",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = cs.onSurface,
-                            )
-                            Text(
-                                "Usa o app ntfy (ou outro distribuidor UnifiedPush) em segundo plano para exibir alertas nativos do Linity",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = pushUiState.enabled,
-                            onCheckedChange = onToggleUnifiedPush,
-                        )
-                    }
-
-                    if (!pushUiState.hasNotificationPermission) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Permissão de notificações do Android está bloqueada.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.error,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = onOpenNotificationSettings) {
-                                Text("Abrir ajustes")
-                            }
-                        }
-                    }
-
-                    if (pushUiState.distributor != null) {
-                        Text(
-                            text = "Distribuidor: ${pushUiState.distributor}",
-                            style = MaterialTheme.typography.labelSmall.tabularMono(ext.monoFont),
-                            color = cs.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    } else {
-                        Text(
-                            text = "Instale o app ntfy (Google Play / F-Droid) e conecte ao seu servidor ntfy antes de ativar.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
-                        )
-                    }
-
-                    pushUiState.endpoint?.let { ep ->
-                        Text(
-                            text = "Endpoint: $ep",
-                            style = MaterialTheme.typography.labelSmall.tabularMono(ext.monoFont),
-                            color = cs.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    pushUiState.statusMessage?.let { msg ->
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ext.success,
-                        )
-                    }
-
-                    pushUiState.errorMessage?.let { err ->
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.error,
-                        )
-                    }
-
-                    if (pushUiState.enabled && pushUiState.endpoint != null) {
-                        ExpressiveActionButton(
-                            onClick = onSendTestPush,
-                            enabled = !pushUiState.isTesting,
-                            containerColor = cs.secondaryContainer,
-                            contentColor = cs.onSecondaryContainer,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                if (pushUiState.isTesting) "Enviando teste..." else "Enviar notificação de teste",
-                                style = MaterialTheme.typography.labelLarge,
-                            )
-                        }
-                    }
-                }
+        if (localNotificationUiState != null) {
+            item(key = "local_notifications_card") {
+                LocalNotificationSettingsCard(
+                    uiState = localNotificationUiState,
+                    hydrationModuleEnabled = state.effectiveModules.hydration,
+                    hydrationRemindersEnabled = state.hydration?.settings?.enabled ?: true,
+                    hydrationIntervalMinutes = state.hydration?.settings?.reminderIntervalMinutes ?: 90,
+                    onToggleMaster = onToggleLocalNotifications,
+                    onUpdatePrefs = onUpdateLocalNotificationPrefs,
+                    onToggleHydrationReminders = onToggleHydrationReminders,
+                    onSendTest = onSendTestNotification,
+                    onSyncNow = onSyncNotificationsNow,
+                    onOpenNotificationSettings = onOpenNotificationSettings,
+                    onOpenExactAlarmSettings = onOpenExactAlarmSettings,
+                )
             }
         }
 
@@ -1085,4 +968,446 @@ private fun parseHexColorOrDefault(hex: String?, fallback: Color): Color {
             else -> fallback
         }
     }.getOrDefault(fallback)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LocalNotificationSettingsCard(
+    uiState: LocalNotificationUiState,
+    hydrationModuleEnabled: Boolean,
+    hydrationRemindersEnabled: Boolean,
+    hydrationIntervalMinutes: Int,
+    onToggleMaster: (Boolean) -> Unit,
+    onUpdatePrefs: ((LocalNotificationPrefs) -> LocalNotificationPrefs) -> Unit,
+    onToggleHydrationReminders: (Boolean) -> Unit,
+    onSendTest: () -> Unit,
+    onSyncNow: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onOpenExactAlarmSettings: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalRoutineColors.current
+    val prefs = uiState.prefs
+
+    var editingMorningTime by remember { mutableStateOf(false) }
+    var editingEveningTime by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .tactileCard(RoundedCornerShape(RoutineRadius.XL))
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Notificações Locais",
+                style = MaterialTheme.typography.titleMedium,
+                color = cs.onSurface,
+            )
+            val (dotColor, badgeText) = when {
+                prefs.enabled && !uiState.hasNotificationPermission ->
+                    cs.error to "Sem permissão"
+                prefs.enabled ->
+                    ext.success to "Ativo (${uiState.scheduledCount})"
+                else ->
+                    cs.outline to "Desativado"
+            }
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(cs.surfaceContainerHighest)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotColor))
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall.tabularMono(ext.monoFont),
+                    color = cs.onSurfaceVariant,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Ativar notificações neste aparelho",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = cs.onSurface,
+                )
+                Text(
+                    text = "Agenda lembretes direto no Android — funciona sem app externo e até offline.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = prefs.enabled,
+                onCheckedChange = onToggleMaster,
+            )
+        }
+
+        if (!uiState.hasNotificationPermission) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Permissão de notificações do Android está bloqueada.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.error,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onOpenNotificationSettings) {
+                    Text("Abrir ajustes")
+                }
+            }
+        }
+
+        if (prefs.enabled && !uiState.canScheduleExactAlarms) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Alarmes exatos desativados — lembretes podem variar alguns minutos em modo repouso.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onOpenExactAlarmSettings) {
+                    Text("Permitir exato")
+                }
+            }
+        }
+
+        if (prefs.enabled) {
+            HorizontalDivider(color = ext.divider)
+
+            // Block reminders + lead time presets
+            SettingsToggleRow(
+                title = "Lembretes de blocos",
+                subtitle = "Avisa antes de aulas, tarefas, hábitos e compromissos.",
+                checked = prefs.blockRemindersEnabled,
+                onCheckedChange = { enabled ->
+                    onUpdatePrefs { it.copy(blockRemindersEnabled = enabled) }
+                },
+            )
+            if (prefs.blockRemindersEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Antecedência",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        LocalNotificationPrefs.LEAD_MINUTE_PRESETS.forEach { mins ->
+                            val selected = prefs.blockLeadMinutes == mins
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(RoutineRadius.MD))
+                                    .background(if (selected) cs.primary else cs.surfaceContainerHighest)
+                                    .clickable {
+                                        onUpdatePrefs { it.copy(blockLeadMinutes = mins) }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    text = "$mins min",
+                                    style = MaterialTheme.typography.labelMedium.tabularMono(ext.monoFont),
+                                    color = if (selected) cs.onPrimary else cs.onSurface,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = ext.divider)
+
+            // Morning briefing + time pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Briefing matinal", style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
+                    Text(
+                        text = "Resumo da sua agenda do dia e próximo treino.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                if (prefs.morningBriefingEnabled) {
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .clip(RoundedCornerShape(RoutineRadius.MD))
+                            .background(cs.surfaceContainerHighest)
+                            .clickable { editingMorningTime = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = prefs.morningBriefingTime,
+                            style = MaterialTheme.typography.labelMedium.tabularMono(ext.monoFont),
+                            color = cs.primary,
+                        )
+                    }
+                }
+                Switch(
+                    checked = prefs.morningBriefingEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdatePrefs { it.copy(morningBriefingEnabled = enabled) }
+                    },
+                )
+            }
+
+            HorizontalDivider(color = ext.divider)
+
+            // Evening check-in + time pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Check-in noturno", style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
+                    Text(
+                        text = "Lembra de fechar os blocos e ajustar o dia seguinte.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                if (prefs.eveningCheckinEnabled) {
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .clip(RoundedCornerShape(RoutineRadius.MD))
+                            .background(cs.surfaceContainerHighest)
+                            .clickable { editingEveningTime = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = prefs.eveningCheckinTime,
+                            style = MaterialTheme.typography.labelMedium.tabularMono(ext.monoFont),
+                            color = cs.primary,
+                        )
+                    }
+                }
+                Switch(
+                    checked = prefs.eveningCheckinEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdatePrefs { it.copy(eveningCheckinEnabled = enabled) }
+                    },
+                )
+            }
+
+            HorizontalDivider(color = ext.divider)
+
+            // Hydration reminders (single source of truth: hydration.settings.enabled)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Lembretes de hidratação", style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
+                    Text(
+                        text = if (hydrationModuleEnabled) {
+                            "A cada $hydrationIntervalMinutes min na janela ativa (sincronizado com a tela de Hidratação)."
+                        } else {
+                            "Módulo Hidratação desativado em Funções do app."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = hydrationModuleEnabled && hydrationRemindersEnabled,
+                    enabled = hydrationModuleEnabled,
+                    onCheckedChange = onToggleHydrationReminders,
+                )
+            }
+
+            HorizontalDivider(color = ext.divider)
+
+            val syncLabel = uiState.lastSyncEpochMs?.let { formatEpochMsLocalHhMm(it) }
+            Text(
+                text = buildString {
+                    append("${uiState.scheduledCount} alertas agendados nas próximas 36h")
+                    if (syncLabel != null) {
+                        append(" · Último sync: $syncLabel")
+                    }
+                },
+                style = MaterialTheme.typography.labelSmall.tabularMono(ext.monoFont),
+                color = cs.onSurfaceVariant,
+            )
+        }
+
+        uiState.statusMessage?.let { msg ->
+            Text(
+                text = msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = ext.success,
+            )
+        }
+
+        uiState.errorMessage?.let { err ->
+            Text(
+                text = err,
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.error,
+            )
+        }
+
+        if (prefs.enabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ExpressiveActionButton(
+                    onClick = onSendTest,
+                    containerColor = cs.secondaryContainer,
+                    contentColor = cs.onSecondaryContainer,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Testar notificação", style = MaterialTheme.typography.labelLarge)
+                }
+                OutlinedButton(
+                    onClick = onSyncNow,
+                    enabled = !uiState.isSyncing,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (uiState.isSyncing) "Sincronizando..." else "Sincronizar agora")
+                }
+            }
+        }
+    }
+
+    if (editingMorningTime) {
+        NotificationTimePickerDialog(
+            title = "Horário do briefing matinal",
+            initialTime = prefs.morningBriefingTime,
+            presets = LocalNotificationPrefs.MORNING_TIME_PRESETS,
+            onDismiss = { editingMorningTime = false },
+            onSave = { chosen ->
+                editingMorningTime = false
+                onUpdatePrefs { it.copy(morningBriefingTime = chosen) }
+            },
+        )
+    }
+
+    if (editingEveningTime) {
+        NotificationTimePickerDialog(
+            title = "Horário do check-in noturno",
+            initialTime = prefs.eveningCheckinTime,
+            presets = LocalNotificationPrefs.EVENING_TIME_PRESETS,
+            onDismiss = { editingEveningTime = false },
+            onSave = { chosen ->
+                editingEveningTime = false
+                onUpdatePrefs { it.copy(eveningCheckinTime = chosen) }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NotificationTimePickerDialog(
+    title: String,
+    initialTime: String,
+    presets: List<String>,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalRoutineColors.current
+    var text by remember(initialTime) { mutableStateOf(initialTime) }
+    val valid = isValidHhMm(text)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    presets.forEach { preset ->
+                        val selected = text.trim() == preset
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(RoutineRadius.MD))
+                                .background(if (selected) cs.primary else cs.surfaceContainerHighest)
+                                .clickable { text = preset }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = preset,
+                                style = MaterialTheme.typography.labelMedium.tabularMono(ext.monoFont),
+                                color = if (selected) cs.onPrimary else cs.onSurface,
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { if (it.length <= 5) text = it },
+                    label = { Text("Horário (HH:MM)") },
+                    placeholder = { Text("07:30") },
+                    singleLine = true,
+                    isError = text.isNotBlank() && !valid,
+                    supportingText = if (text.isNotBlank() && !valid) {
+                        { Text("Use formato 24h entre 00:00 e 23:59") }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = valid,
+                onClick = {
+                    val parts = text.trim().split(":")
+                    val formatted = "${parts[0].padStart(2, '0')}:${parts[1].padStart(2, '0')}"
+                    onSave(formatted)
+                },
+            ) {
+                Text("Salvar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        },
+    )
+}
+
+private fun formatEpochMsLocalHhMm(epochMs: Long): String {
+    val local = Instant.fromEpochMilliseconds(epochMs).toLocalDateTime(TimeZone.currentSystemDefault())
+    val hh = local.hour.toString().padStart(2, '0')
+    val mm = local.minute.toString().padStart(2, '0')
+    return "$hh:$mm"
 }

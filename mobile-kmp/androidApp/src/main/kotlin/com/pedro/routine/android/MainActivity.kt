@@ -1,6 +1,7 @@
 package com.pedro.routine.android
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -20,20 +21,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.pedro.routine.android.push.LinityNotificationHelper
-import com.pedro.routine.android.push.UnifiedPushManager
-import com.pedro.routine.android.push.UnifiedPushStateBus
+import com.pedro.routine.android.notifications.LinityNotificationHelper
+import com.pedro.routine.android.notifications.LocalNotificationScheduler
+import com.pedro.routine.android.notifications.LocalNotificationStateBus
 import com.pedro.routine.android.widget.LinityTasksWidget
 import com.pedro.routine.android.widget.SharedPrefsWidgetCacheStore
 import com.pedro.routine.state.ConnectionStatus
 import com.pedro.routine.state.RoutineStore
 import com.pedro.routine.ui.PdfPickTarget
 import com.pedro.routine.ui.RoutineApp
-import com.pedro.routine.ui.screens.UnifiedPushUiState
+import com.pedro.routine.ui.screens.LocalNotificationUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -48,18 +50,29 @@ class MainActivity : ComponentActivity() {
     private var googleOAuthReturnId by mutableIntStateOf(0)
     private var pendingGoogleOAuthError: String? = null
     private var hasNotifPermission by mutableStateOf(true)
-    private var isTestingPush by mutableStateOf(false)
-    private var pendingEnableUnifiedPush = false
+    private var canScheduleExactAlarms by mutableStateOf(true)
+    private var isSyncingNotifications by mutableStateOf(false)
+    private var pendingEnableNotifications = false
+    private var lastConfiguredServerUrl: String? = null
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        hasNotifPermission = granted || LinityNotificationHelper.hasNotificationPermission(applicationContext)
-        if (granted && pendingEnableUnifiedPush) {
-            pendingEnableUnifiedPush = false
-            UnifiedPushManager.enable(applicationContext)
+        val actuallyGranted = granted || LinityNotificationHelper.hasNotificationPermission(applicationContext)
+        hasNotifPermission = actuallyGranted
+        if (actuallyGranted && pendingEnableNotifications) {
+            pendingEnableNotifications = false
+            activateLocalNotifications()
         } else {
-            pendingEnableUnifiedPush = false
+            pendingEnableNotifications = false
+            if (!actuallyGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val permanentlyDenied = !shouldShowRequestPermissionRationale(
+                    Manifest.permission.POST_NOTIFICATIONS,
+                )
+                if (permanentlyDenied) {
+                    openAppNotificationSettings()
+                }
+            }
         }
     }
 
@@ -80,6 +93,8 @@ class MainActivity : ComponentActivity() {
         consumeQuickAddIntent(intent)
 
         val storage = AndroidConfigStorage(applicationContext)
+        lastConfiguredServerUrl = storage.load().takeIf { it.isConfigured }
+            ?.serverUrl?.trim()?.trimEnd('/')
         store = RoutineStore(storage = storage, scope = appScope)
         pendingGoogleOAuthError?.let { err ->
             store.showError(err)
@@ -87,12 +102,14 @@ class MainActivity : ComponentActivity() {
         }
         val widgetCache = SharedPrefsWidgetCacheStore(applicationContext)
         LinityNotificationHelper.ensureChannels(applicationContext)
-        UnifiedPushStateBus.refreshFrom(applicationContext)
-        hasNotifPermission = LinityNotificationHelper.hasNotificationPermission(applicationContext)
+        LocalNotificationScheduler.migrateLegacyIfNeeded(applicationContext)
+        LocalNotificationStateBus.refreshFrom(applicationContext)
+        LocalNotificationScheduler.ensurePeriodicSync(applicationContext)
+        refreshPermissionStates()
 
         setContent {
             val state by store.state.collectAsState()
-            val storedPush by UnifiedPushStateBus.state.collectAsState()
+            val notifRuntime by LocalNotificationStateBus.state.collectAsState()
             val darkTheme = state.config.darkTheme
             LaunchedEffect(darkTheme) {
                 if (darkTheme) {
@@ -108,6 +125,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Refresh widget cache when fresh overview arrives
             LaunchedEffect(state.overview, state.connectionStatus) {
                 val freshOverview = state.overview
                 if (freshOverview != null &&
@@ -126,6 +144,34 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Debounced foreground reschedule of local notifications whenever data or prefs change
+            LaunchedEffect(
+                state.overview,
+                state.hydration,
+                state.workoutDashboard,
+                state.effectiveModules,
+                notifRuntime.prefs,
+                state.config.isConfigured,
+            ) {
+                if (notifRuntime.prefs.enabled && state.config.isConfigured) {
+                    val hasAnyData = state.overview != null || state.hydration != null
+                    if (hasAnyData) {
+                        delay(400L)
+                        withContext(Dispatchers.IO) {
+                            LocalNotificationScheduler.rescheduleFromData(
+                                context = applicationContext,
+                                overview = state.overview,
+                                hydration = state.hydration,
+                                workoutDashboard = state.workoutDashboard,
+                                modules = state.effectiveModules,
+                                syncedNow = state.connectionStatus == ConnectionStatus.ONLINE,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Reset widget & local notification cache when server config is cleared or changed
             LaunchedEffect(
                 state.config.darkTheme,
                 state.config.serverUrl,
@@ -139,26 +185,28 @@ class MainActivity : ComponentActivity() {
                     ) {
                         widgetCache.clear()
                     }
+                    if (!state.config.isConfigured ||
+                        (lastConfiguredServerUrl != null && lastConfiguredServerUrl != normalizedUrl)
+                    ) {
+                        LocalNotificationScheduler.cancelAll(applicationContext, clearCache = true)
+                    }
+                    lastConfiguredServerUrl = if (state.config.isConfigured) normalizedUrl else null
                     runCatching {
                         LinityTasksWidget.triggerRender(applicationContext)
                     }
-                    UnifiedPushManager.syncIfServerChanged(applicationContext)
                 }
             }
 
-            val normalizedServerUrl = state.config.serverUrl.trim().trimEnd('/')
-            val detectedDistributor = storedPush.distributor
-                ?: UnifiedPushManager.chooseDistributor(applicationContext)
-            val pushUiState = UnifiedPushUiState(
-                enabled = storedPush.enabled,
+            val localNotifUiState = LocalNotificationUiState(
+                prefs = notifRuntime.prefs,
                 hasNotificationPermission = hasNotifPermission,
-                distributor = detectedDistributor,
-                endpoint = storedPush.endpoint,
-                syncedWithCurrentServer = storedPush.syncedServerUrl != null &&
-                    storedPush.syncedServerUrl == normalizedServerUrl,
-                statusMessage = storedPush.statusMessage,
-                errorMessage = storedPush.errorMessage,
-                isTesting = isTestingPush,
+                canScheduleExactAlarms = canScheduleExactAlarms,
+                scheduledCount = notifRuntime.activeAlarms.size,
+                nextHydrationReminderEpochMs = notifRuntime.nextHydrationReminderEpochMs,
+                lastSyncEpochMs = notifRuntime.lastSyncEpochMs,
+                isSyncing = isSyncingNotifications,
+                statusMessage = notifRuntime.statusMessage,
+                errorMessage = notifRuntime.lastSyncError,
             )
 
             RoutineApp(
@@ -181,29 +229,48 @@ class MainActivity : ComponentActivity() {
                         store.showError("Nenhum navegador encontrado para abrir o login do Google.")
                     }
                 },
-                pushUiState = pushUiState,
-                onToggleUnifiedPush = { enable ->
+                localNotificationUiState = localNotifUiState,
+                onToggleLocalNotifications = { enable ->
                     if (enable) {
-                        enableUnifiedPushWithPermissionCheck()
+                        enableLocalNotificationsWithPermissionFlow()
                     } else {
                         appScope.launch(Dispatchers.IO) {
-                            UnifiedPushManager.disable(applicationContext)
+                            LocalNotificationScheduler.updatePrefs(applicationContext) {
+                                it.copy(enabled = false)
+                            }
                         }
                     }
                 },
-                onSendTestPush = {
-                    if (!isTestingPush) {
-                        isTestingPush = true
+                onUpdateLocalNotificationPrefs = { transform ->
+                    appScope.launch(Dispatchers.IO) {
+                        LocalNotificationScheduler.updatePrefs(applicationContext, transform)
+                    }
+                },
+                onSendTestNotification = {
+                    val granted = LinityNotificationHelper.hasNotificationPermission(applicationContext)
+                    hasNotifPermission = granted
+                    if (!granted) {
+                        enableLocalNotificationsWithPermissionFlow()
+                    } else {
+                        LinityNotificationHelper.showTestNotification(applicationContext)
+                    }
+                },
+                onSyncNotificationsNow = {
+                    if (!isSyncingNotifications) {
+                        isSyncingNotifications = true
                         appScope.launch {
                             withContext(Dispatchers.IO) {
-                                UnifiedPushManager.sendTestPush(applicationContext)
+                                LocalNotificationScheduler.syncNow(applicationContext)
                             }
-                            isTestingPush = false
+                            isSyncingNotifications = false
                         }
                     }
                 },
                 onOpenNotificationSettings = {
                     openAppNotificationSettings()
+                },
+                onOpenExactAlarmSettings = {
+                    openExactAlarmSettings()
                 },
             )
         }
@@ -211,8 +278,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        hasNotifPermission = LinityNotificationHelper.hasNotificationPermission(applicationContext)
-        UnifiedPushStateBus.refreshFrom(applicationContext)
+        refreshPermissionStates()
+        LocalNotificationStateBus.refreshFrom(applicationContext)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -221,15 +288,68 @@ class MainActivity : ComponentActivity() {
         consumeQuickAddIntent(intent)
     }
 
-    private fun enableUnifiedPushWithPermissionCheck() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !LinityNotificationHelper.hasNotificationPermission(applicationContext)
-        ) {
-            pendingEnableUnifiedPush = true
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    private fun refreshPermissionStates() {
+        hasNotifPermission = LinityNotificationHelper.hasNotificationPermission(applicationContext)
+        canScheduleExactAlarms = LocalNotificationScheduler.canScheduleExactAlarms(applicationContext)
+    }
+
+    private fun enableLocalNotificationsWithPermissionFlow() {
+        val granted = LinityNotificationHelper.hasNotificationPermission(applicationContext)
+        hasNotifPermission = granted
+        if (granted) {
+            activateLocalNotifications()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pendingEnableNotifications = true
+            if (shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+                showNotificationPermissionRationaleDialog()
+            } else {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         } else {
-            hasNotifPermission = true
-            UnifiedPushManager.enable(applicationContext)
+            activateLocalNotifications()
+        }
+    }
+
+    private fun showNotificationPermissionRationaleDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Permitir notificações do Linity")
+            .setMessage(
+                "O Linity precisa da permissão de notificações para avisar sobre seus blocos, briefing matinal e hidratação direto neste aparelho.",
+            )
+            .setPositiveButton("Continuar") { _, _ ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            .setNegativeButton("Agora não") { _, _ ->
+                pendingEnableNotifications = false
+            }
+            .setOnCancelListener {
+                pendingEnableNotifications = false
+            }
+            .show()
+    }
+
+    private fun activateLocalNotifications() {
+        appScope.launch(Dispatchers.IO) {
+            val currentState = store.state.value
+            LocalNotificationScheduler.updatePrefs(applicationContext) {
+                it.copy(enabled = true)
+            }
+            if (currentState.overview != null || currentState.hydration != null) {
+                LocalNotificationScheduler.rescheduleFromData(
+                    context = applicationContext,
+                    overview = currentState.overview,
+                    hydration = currentState.hydration,
+                    workoutDashboard = currentState.workoutDashboard,
+                    modules = currentState.effectiveModules,
+                    syncedNow = currentState.connectionStatus == ConnectionStatus.ONLINE,
+                )
+            } else if (currentState.config.isConfigured) {
+                LocalNotificationScheduler.syncNow(applicationContext)
+            }
         }
     }
 
@@ -243,6 +363,19 @@ class MainActivity : ComponentActivity() {
                 Uri.fromParts("package", packageName, null),
             )
             startActivity(fallback)
+        }
+    }
+
+    private fun openExactAlarmSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                data = Uri.fromParts("package", packageName, null)
+            }
+            runCatching { startActivity(intent) }.onFailure {
+                openAppNotificationSettings()
+            }
+        } else {
+            openAppNotificationSettings()
         }
     }
 
@@ -328,6 +461,7 @@ class MainActivity : ComponentActivity() {
         }
         return null
     }
+
     companion object {
         const val EXTRA_OPEN_QUICK_ADD = "com.pedro.routine.android.EXTRA_OPEN_QUICK_ADD"
         const val EXTRA_OPEN_HYDRATION = "com.pedro.routine.android.EXTRA_OPEN_HYDRATION"

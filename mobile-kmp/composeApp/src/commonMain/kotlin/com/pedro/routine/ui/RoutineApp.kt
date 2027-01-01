@@ -59,6 +59,7 @@ import com.pedro.routine.model.TimeBlock
 import com.pedro.routine.model.localDate
 import com.pedro.routine.model.parseInstantOrNull
 import com.pedro.routine.model.todayLocal
+import com.pedro.routine.notifications.LocalNotificationPrefs
 import com.pedro.routine.state.BannerFeedback
 import com.pedro.routine.state.ConnectionStatus
 import com.pedro.routine.state.RoutineStore
@@ -72,9 +73,9 @@ import com.pedro.routine.ui.screens.FocusSessionScreen
 import com.pedro.routine.ui.screens.HydrationScreen
 import com.pedro.routine.ui.screens.MediaListsScreen
 import com.pedro.routine.ui.screens.ProjectsAndCoursesScreen
+import com.pedro.routine.ui.screens.LocalNotificationUiState
 import com.pedro.routine.ui.screens.SettingsScreen
 import com.pedro.routine.ui.screens.TodayScreen
-import com.pedro.routine.ui.screens.UnifiedPushUiState
 import com.pedro.routine.ui.screens.WeekScreen
 import com.pedro.routine.ui.screens.WelcomeOnboardingScreen
 import com.pedro.routine.ui.screens.WorkoutSessionScreen
@@ -126,10 +127,13 @@ fun RoutineApp(
     openHydrationRequestId: Int = 0,
     googleOAuthReturnId: Int = 0,
     onOpenExternalUrl: (String) -> Unit = {},
-    pushUiState: UnifiedPushUiState? = null,
-    onToggleUnifiedPush: (Boolean) -> Unit = {},
-    onSendTestPush: () -> Unit = {},
+    localNotificationUiState: LocalNotificationUiState? = null,
+    onToggleLocalNotifications: (Boolean) -> Unit = {},
+    onUpdateLocalNotificationPrefs: ((LocalNotificationPrefs) -> LocalNotificationPrefs) -> Unit = {},
+    onSendTestNotification: () -> Unit = {},
+    onSyncNotificationsNow: () -> Unit = {},
     onOpenNotificationSettings: () -> Unit = {},
+    onOpenExactAlarmSettings: () -> Unit = {},
 ) {
     val state by store.state.collectAsState()
     var destination by remember { mutableStateOf(AppDestination.TODAY) }
@@ -298,6 +302,7 @@ fun RoutineApp(
                                 onOpenLists = { destination = AppDestination.LISTS },
                                 onOpenHydration = { destination = AppDestination.HYDRATION },
                                 onLogWater = { ml -> store.logWater(ml) },
+                                localNotificationUiState = localNotificationUiState,
                                 onAskMediaRecommendation = { prompt ->
                                     chatPrefill = prompt
                                     destination = AppDestination.AGENT
@@ -447,6 +452,7 @@ fun RoutineApp(
                                     HydrationScreen(
                                         status = state.hydration,
                                         isLoading = state.isLoading,
+                                        localNotificationUiState = localNotificationUiState,
                                         onOpenDrawer = { drawerOpen = true },
                                         onRefresh = { store.refreshHydration(showLoading = true) },
                                         onLogWater = { ml -> store.logWater(ml) },
@@ -527,6 +533,11 @@ fun RoutineApp(
                         onToggleHideSleep = { store.toggleHideSleepInWeek() },
                         onSetAutoReschedule = { store.setAutoRescheduleEnabled(it) },
                         onToggleModule = { mod, enabled -> store.setModuleEnabled(mod, enabled) },
+                        onToggleHydrationReminders = { enabled ->
+                            store.updateHydrationSettings(
+                                com.pedro.routine.model.UpdateHydrationSettingsRequest(enabled = enabled),
+                            )
+                        },
                         onReopenOnboarding = {
                             showSettings = false
                             showOnboarding = true
@@ -542,10 +553,13 @@ fun RoutineApp(
                         onDisconnectGoogleCalendar = { delPushed, remPulled ->
                             store.disconnectGoogleCalendar(delPushed, remPulled)
                         },
-                        pushUiState = pushUiState,
-                        onToggleUnifiedPush = onToggleUnifiedPush,
-                        onSendTestPush = onSendTestPush,
+                        localNotificationUiState = localNotificationUiState,
+                        onToggleLocalNotifications = onToggleLocalNotifications,
+                        onUpdateLocalNotificationPrefs = onUpdateLocalNotificationPrefs,
+                        onSendTestNotification = onSendTestNotification,
+                        onSyncNotificationsNow = onSyncNotificationsNow,
                         onOpenNotificationSettings = onOpenNotificationSettings,
+                        onOpenExactAlarmSettings = onOpenExactAlarmSettings,
                     )
                 }
             }
@@ -676,8 +690,8 @@ fun RoutineApp(
                             modules = selectedMods,
                         )
                     },
-                    pushUiState = pushUiState,
-                    onToggleUnifiedPush = onToggleUnifiedPush,
+                    localNotificationUiState = localNotificationUiState,
+                    onToggleLocalNotifications = onToggleLocalNotifications,
                     onOpenNotificationSettings = onOpenNotificationSettings,
                 )
             }

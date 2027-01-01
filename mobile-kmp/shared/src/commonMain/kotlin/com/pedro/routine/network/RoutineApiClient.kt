@@ -30,7 +30,6 @@ import com.pedro.routine.model.PendingProposal
 import com.pedro.routine.model.Priority
 import com.pedro.routine.model.Project
 import com.pedro.routine.model.ProposalActionResponse
-import com.pedro.routine.model.PushTestResponse
 import com.pedro.routine.model.RecurringHabit
 import com.pedro.routine.model.RescheduleResponse
 import com.pedro.routine.model.RoutineJson
@@ -568,33 +567,6 @@ class RoutineApiClient(
         return decodeOrThrow(resp)
     }
 
-    suspend fun registerPushEndpoint(endpoint: String, deviceName: String) {
-        val resp = client.post("$normalizedBaseUrl/api/v1/push/register") {
-            header(HttpHeaders.Authorization, authHeaderValue)
-            contentType(ContentType.Application.Json)
-            setBody(RegisterPushBody(endpoint = endpoint, deviceName = deviceName))
-        }
-        ensureSuccess(resp)
-    }
-
-    suspend fun unregisterPushEndpoint(endpoint: String) {
-        val resp = client.delete("$normalizedBaseUrl/api/v1/push/register") {
-            header(HttpHeaders.Authorization, authHeaderValue)
-            contentType(ContentType.Application.Json)
-            setBody(UnregisterPushBody(endpoint = endpoint))
-        }
-        ensureSuccess(resp)
-    }
-
-    suspend fun sendTestPush(endpoint: String? = null): PushTestResponse {
-        val resp = client.post("$normalizedBaseUrl/api/v1/push/test") {
-            header(HttpHeaders.Authorization, authHeaderValue)
-            contentType(ContentType.Application.Json)
-            setBody(TestPushBody(endpoint = endpoint))
-        }
-        return decodeOrThrow(resp)
-    }
-
     // ── Google Calendar Integration & Direct Fixed-Block Editing ───────────
 
     suspend fun googleCalendarStatus(): GoogleCalendarStatus {
@@ -816,21 +788,5 @@ class RoutineApiClient(
     private data class FinishSessionBody(
         val abandon: Boolean = false,
         val notes: String = "",
-    )
-
-    @Serializable
-    private data class RegisterPushBody(
-        val endpoint: String,
-        @SerialName("device_name") val deviceName: String,
-    )
-
-    @Serializable
-    private data class UnregisterPushBody(
-        val endpoint: String,
-    )
-
-    @Serializable
-    private data class TestPushBody(
-        val endpoint: String? = null,
     )
 }

@@ -98,6 +98,7 @@ import com.pedro.routine.ui.theme.neumorphicInset
 import com.pedro.routine.ui.theme.tabularMono
 import com.pedro.routine.ui.theme.tactileCard
 import kotlinx.coroutines.launch
+import kotlinx.datetime.toLocalDateTime
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -111,6 +112,7 @@ fun HydrationTodayCard(
     status: HydrationStatus,
     onLogWater: (Int) -> Unit,
     onOpenHydration: () -> Unit,
+    localNotificationUiState: LocalNotificationUiState? = null,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -158,7 +160,17 @@ fun HydrationTodayCard(
     val cardShape = RoundedCornerShape(RoutineRadius.BentoCard)
     val cupMl = status.settings.defaultCupMl.coerceIn(50, 2000)
     val altMl = if (cupMl == 500) 250 else 500
-    val nextTime = status.nextReminderAt?.let { formatLocalTime(it) }?.takeIf { it.isNotBlank() }
+    val nextTime = if (localNotificationUiState != null) {
+        if (localNotificationUiState.prefs.enabled && status.settings.enabled) {
+            localNotificationUiState.nextHydrationReminderEpochMs
+                ?.let { formatLocalTimeFromEpochMs(it) }
+                ?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+    } else {
+        status.nextReminderAt?.let { formatLocalTime(it) }?.takeIf { it.isNotBlank() }
+    }
 
     Box(
         modifier = modifier
@@ -376,6 +388,7 @@ fun HydrationTodayCard(
 fun HydrationScreen(
     status: HydrationStatus?,
     isLoading: Boolean,
+    localNotificationUiState: LocalNotificationUiState? = null,
     onOpenDrawer: () -> Unit,
     onRefresh: () -> Unit,
     onLogWater: (Int) -> Unit,
@@ -423,13 +436,25 @@ fun HydrationScreen(
                             style = MaterialTheme.typography.headlineMedium,
                             color = cs.onSurface,
                         )
-                        val nextLabel = effective.nextReminderAt
-                            ?.let { formatLocalTime(it) }
-                            ?.takeIf { it.isNotBlank() }
+                        val nextLabel = if (localNotificationUiState != null) {
+                            if (localNotificationUiState.prefs.enabled && effective.settings.enabled) {
+                                localNotificationUiState.nextHydrationReminderEpochMs
+                                    ?.let { formatLocalTimeFromEpochMs(it) }
+                                    ?.takeIf { it.isNotBlank() }
+                            } else {
+                                null
+                            }
+                        } else {
+                            effective.nextReminderAt
+                                ?.let { formatLocalTime(it) }
+                                ?.takeIf { it.isNotBlank() }
+                        }
                         Text(
                             text = when {
                                 effective.goalReached -> "Meta batida hoje"
                                 !effective.settings.enabled -> "Lembretes desativados"
+                                localNotificationUiState != null && !localNotificationUiState.prefs.enabled ->
+                                    "Notificações locais desativadas nos Ajustes"
                                 nextLabel != null -> "Próximo lembrete às $nextLabel"
                                 else -> "A cada ${effective.settings.reminderIntervalMinutes} min"
                             },
@@ -470,6 +495,7 @@ fun HydrationScreen(
             ) {
                 HydrationSettingsCard(
                     status = effective,
+                    localNotificationsMasterDisabled = localNotificationUiState != null && !localNotificationUiState.prefs.enabled,
                     onUpdateSettings = onUpdateSettings,
                 )
             }
@@ -1139,6 +1165,7 @@ private fun WaterLogRow(
 @Composable
 private fun HydrationSettingsCard(
     status: HydrationStatus,
+    localNotificationsMasterDisabled: Boolean = false,
     onUpdateSettings: (UpdateHydrationSettingsRequest) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1158,15 +1185,23 @@ private fun HydrationSettingsCard(
             color = cs.onSurface,
         )
 
+        if (localNotificationsMasterDisabled) {
+            Text(
+                text = "As notificações locais estão desativadas nos Ajustes deste aparelho. Ative em Ajustes → Notificações Locais para receber avisos.",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.tertiary,
+            )
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Lembretes push ativos", style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
+                Text("Lembretes locais ativos", style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
                 Text(
-                    "Dispara via UnifiedPush/ntfy quando passar o intervalo sem beber.",
+                    "Dispara uma notificação local neste aparelho quando passar o intervalo sem beber.",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                 )
@@ -1353,4 +1388,12 @@ private fun MorphingSettingChip(
             color = fg,
         )
     }
+}
+
+private fun formatLocalTimeFromEpochMs(epochMs: Long): String {
+    val local = kotlinx.datetime.Instant.fromEpochMilliseconds(epochMs)
+        .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault())
+    val hh = local.hour.toString().padStart(2, '0')
+    val mm = local.minute.toString().padStart(2, '0')
+    return "$hh:$mm"
 }

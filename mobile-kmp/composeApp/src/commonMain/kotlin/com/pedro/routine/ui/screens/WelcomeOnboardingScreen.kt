@@ -100,8 +100,8 @@ fun WelcomeOnboardingScreen(
         autoRescheduleEnabled: Boolean,
         modules: FeatureModules,
     ) -> Unit,
-    pushUiState: UnifiedPushUiState? = null,
-    onToggleUnifiedPush: (Boolean) -> Unit = {},
+    localNotificationUiState: LocalNotificationUiState? = null,
+    onToggleLocalNotifications: (Boolean) -> Unit = {},
     onOpenNotificationSettings: () -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
@@ -366,8 +366,8 @@ fun WelcomeOnboardingScreen(
                     autoReschedule = autoReschedule,
                     darkTheme = darkTheme,
                     googleCalendarEmail = gcalStatus?.takeIf { it.connected }?.accountEmail,
-                    pushUiState = pushUiState,
-                    onToggleUnifiedPush = onToggleUnifiedPush,
+                    localNotificationUiState = localNotificationUiState,
+                    onToggleLocalNotifications = onToggleLocalNotifications,
                     onOpenNotificationSettings = onOpenNotificationSettings,
                 )
             }
@@ -1235,8 +1235,8 @@ private fun OnboardingFinishStep(
     autoReschedule: Boolean,
     darkTheme: Boolean,
     googleCalendarEmail: String?,
-    pushUiState: UnifiedPushUiState?,
-    onToggleUnifiedPush: (Boolean) -> Unit,
+    localNotificationUiState: LocalNotificationUiState?,
+    onToggleLocalNotifications: (Boolean) -> Unit,
     onOpenNotificationSettings: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1255,15 +1255,15 @@ private fun OnboardingFinishStep(
                     color = cs.onSurface,
                 )
                 Text(
-                    text = "Ative os lembretes push (opcional) e revise seu resumo antes de começar.",
+                    text = "Ative os lembretes locais neste aparelho (opcional) e revise seu resumo antes de começar.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = cs.onSurfaceVariant,
                 )
             }
         }
 
-        if (pushUiState != null) {
-            item(key = "onboarding_push_card") {
+        if (localNotificationUiState != null) {
+            item(key = "onboarding_local_notif_card") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1272,7 +1272,7 @@ private fun OnboardingFinishStep(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "Notificações Push",
+                        text = "Notificações Locais",
                         style = MaterialTheme.typography.titleMedium,
                         color = cs.onSurface,
                     )
@@ -1283,27 +1283,23 @@ private fun OnboardingFinishStep(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Receber lembretes via UnifiedPush",
+                                text = "Ativar lembretes neste aparelho",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = cs.onSurface,
                             )
                             Text(
-                                text = if (pushUiState.distributor != null) {
-                                    "Distribuidor detectado: ${pushUiState.distributor}"
-                                } else {
-                                    "Usa o app ntfy em segundo plano para alertas nativos."
-                                },
+                                text = "Lembretes de blocos, briefing matinal e água direto no Android — sem precisar instalar nenhum outro app.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant,
                             )
                         }
                         Switch(
-                            checked = pushUiState.enabled,
-                            onCheckedChange = onToggleUnifiedPush,
+                            checked = localNotificationUiState.prefs.enabled,
+                            onCheckedChange = onToggleLocalNotifications,
                         )
                     }
 
-                    if (!pushUiState.hasNotificationPermission) {
+                    if (!localNotificationUiState.hasNotificationPermission) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,

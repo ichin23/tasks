@@ -109,6 +109,7 @@ fun TodayScreen(
     onOpenLists: () -> Unit = {},
     onOpenHydration: () -> Unit = {},
     onLogWater: (Int) -> Unit = {},
+    localNotificationUiState: LocalNotificationUiState? = null,
     onAskMediaRecommendation: (String) -> Unit = {},
     onStartWorkoutTemplate: (String) -> Unit = {},
     onResumeWorkoutSession: (String) -> Unit = {},
@@ -657,6 +658,7 @@ fun TodayScreen(
                     status = state.hydration!!,
                     onLogWater = onLogWater,
                     onOpenHydration = onOpenHydration,
+                    localNotificationUiState = localNotificationUiState,
                 )
             }
         }
