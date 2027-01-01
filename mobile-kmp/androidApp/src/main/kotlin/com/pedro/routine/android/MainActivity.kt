@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
     private var googleOAuthReturnId by mutableIntStateOf(0)
     private var pendingGoogleOAuthError: String? = null
     private var hasNotifPermission by mutableStateOf(true)
+    private var notifPermissionPermanentlyDenied by mutableStateOf(false)
     private var canScheduleExactAlarms by mutableStateOf(true)
     private var isSyncingNotifications by mutableStateOf(false)
     private var pendingEnableNotifications = false
@@ -60,18 +61,18 @@ class MainActivity : ComponentActivity() {
     ) { granted ->
         val actuallyGranted = granted || LinityNotificationHelper.hasNotificationPermission(applicationContext)
         hasNotifPermission = actuallyGranted
-        if (actuallyGranted && pendingEnableNotifications) {
-            pendingEnableNotifications = false
-            activateLocalNotifications()
+        if (actuallyGranted) {
+            notifPermissionPermanentlyDenied = false
+            if (pendingEnableNotifications) {
+                pendingEnableNotifications = false
+                activateLocalNotifications()
+            }
         } else {
             pendingEnableNotifications = false
-            if (!actuallyGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val permanentlyDenied = !shouldShowRequestPermissionRationale(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notifPermissionPermanentlyDenied = !shouldShowRequestPermissionRationale(
                     Manifest.permission.POST_NOTIFICATIONS,
                 )
-                if (permanentlyDenied) {
-                    openAppNotificationSettings()
-                }
             }
         }
     }
@@ -200,6 +201,7 @@ class MainActivity : ComponentActivity() {
             val localNotifUiState = LocalNotificationUiState(
                 prefs = notifRuntime.prefs,
                 hasNotificationPermission = hasNotifPermission,
+                notificationPermissionPermanentlyDenied = notifPermissionPermanentlyDenied,
                 canScheduleExactAlarms = canScheduleExactAlarms,
                 scheduledCount = notifRuntime.activeAlarms.size,
                 nextHydrationReminderEpochMs = notifRuntime.nextHydrationReminderEpochMs,
@@ -278,8 +280,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        val prevExact = canScheduleExactAlarms
         refreshPermissionStates()
         LocalNotificationStateBus.refreshFrom(applicationContext)
+        if (canScheduleExactAlarms != prevExact) {
+            appScope.launch(Dispatchers.IO) {
+                LocalNotificationScheduler.rescheduleFromCache(applicationContext)
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -289,7 +297,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshPermissionStates() {
-        hasNotifPermission = LinityNotificationHelper.hasNotificationPermission(applicationContext)
+        val granted = LinityNotificationHelper.hasNotificationPermission(applicationContext)
+        hasNotifPermission = granted
+        if (granted) {
+            notifPermissionPermanentlyDenied = false
+        }
         canScheduleExactAlarms = LocalNotificationScheduler.canScheduleExactAlarms(applicationContext)
     }
 

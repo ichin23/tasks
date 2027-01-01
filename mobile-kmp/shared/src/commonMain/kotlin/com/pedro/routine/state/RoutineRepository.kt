@@ -139,12 +139,27 @@ class RoutineStore(
     }
 
     fun updateConfig(newConfig: RoutineAppConfig, testAfterSave: Boolean = true) {
+        val previousUrl = _state.value.config.serverUrl.trim().trimEnd('/')
         val cleaned = newConfig.copy(
             serverUrl = newConfig.serverUrl.trim().trimEnd('/'),
             authToken = newConfig.authToken.trim(),
         )
+        val serverChanged = previousUrl != cleaned.serverUrl || !cleaned.isConfigured
         storage.save(cleaned)
-        _state.update { it.copy(config = cleaned) }
+        _state.update {
+            if (serverChanged) {
+                it.copy(
+                    config = cleaned,
+                    overview = null,
+                    hydration = null,
+                    workoutDashboard = null,
+                    appSettings = null,
+                    googleCalendarStatus = null,
+                )
+            } else {
+                it.copy(config = cleaned)
+            }
+        }
         if (testAfterSave && cleaned.isConfigured) {
             reconnect(cleaned)
         } else if (!cleaned.isConfigured) {

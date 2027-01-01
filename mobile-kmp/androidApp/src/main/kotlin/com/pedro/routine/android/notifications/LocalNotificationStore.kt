@@ -27,6 +27,7 @@ data class LocalNotificationRuntimeState(
     val lastSyncEpochMs: Long? = null,
     val lastSyncError: String? = null,
     val statusMessage: String? = null,
+    val lastCanScheduleExact: Boolean? = null,
 ) {
     val nextHydrationReminderEpochMs: Long?
         get() = activeAlarms
@@ -86,6 +87,12 @@ class SharedPrefsNotificationPersistence(context: Context) : NotificationPersist
             null
         }
 
+        val lastCanExact = if (prefs.contains(KEY_LAST_CAN_SCHEDULE_EXACT)) {
+            prefs.getBoolean(KEY_LAST_CAN_SCHEDULE_EXACT, false)
+        } else {
+            null
+        }
+
         return LocalNotificationRuntimeState(
             prefs = parsedPrefs,
             activeAlarms = parsedAlarms,
@@ -93,6 +100,7 @@ class SharedPrefsNotificationPersistence(context: Context) : NotificationPersist
             lastSyncEpochMs = lastSync,
             lastSyncError = prefs.getString(KEY_LAST_SYNC_ERROR, null),
             statusMessage = prefs.getString(KEY_STATUS_MESSAGE, null),
+            lastCanScheduleExact = lastCanExact,
         )
     }
 
@@ -111,6 +119,11 @@ class SharedPrefsNotificationPersistence(context: Context) : NotificationPersist
             editor.putLong(KEY_LAST_SYNC_MS, state.lastSyncEpochMs)
         } else {
             editor.remove(KEY_LAST_SYNC_MS)
+        }
+        if (state.lastCanScheduleExact != null) {
+            editor.putBoolean(KEY_LAST_CAN_SCHEDULE_EXACT, state.lastCanScheduleExact)
+        } else {
+            editor.remove(KEY_LAST_CAN_SCHEDULE_EXACT)
         }
         editor.apply()
     }
@@ -196,6 +209,7 @@ class SharedPrefsNotificationPersistence(context: Context) : NotificationPersist
         private const val KEY_LAST_SYNC_ERROR = "last_sync_error"
         private const val KEY_STATUS_MESSAGE = "status_message"
         private const val KEY_FIRED_IDS_JSON = "fired_ids_json"
+        private const val KEY_LAST_CAN_SCHEDULE_EXACT = "last_can_schedule_exact"
     }
 }
 
@@ -281,9 +295,12 @@ class LocalNotificationCoordinator(
         cancelAlarmsLocked(current.activeAlarms)
         if (clearCache) {
             persistence.saveCachedSnapshot(CachedNotificationData())
+            persistence.saveFiredIds(emptyMap())
         }
         val cleared = current.copy(
             activeAlarms = emptyList(),
+            lastHydrationFiredAtEpochMs = if (clearCache) null else current.lastHydrationFiredAtEpochMs,
+            lastCanScheduleExact = if (clearCache) null else current.lastCanScheduleExact,
             lastSyncError = null,
             statusMessage = if (clearCache) null else "Notificações locais canceladas.",
         )
@@ -364,6 +381,10 @@ class LocalNotificationCoordinator(
             lastHydrationFiredAtEpochMs = current.lastHydrationFiredAtEpochMs,
         ).filterNot { prunedFired.containsKey(it.id) }
 
+        val canExact = alarmBackend.canScheduleExact()
+        val exactModeChanged = current.lastCanScheduleExact != null && current.lastCanScheduleExact != canExact
+        val effectiveForce = forceReapply || exactModeChanged
+
         val prevById = current.activeAlarms.associateBy { it.id }
         val nextById = planned.associateBy { it.id }
 
@@ -379,13 +400,13 @@ class LocalNotificationCoordinator(
             }
         }
 
-        // Schedule new, changed, or force-reapplied alarms
+        // Schedule new, changed, or force-reapplied alarms (including after exact-alarm revocation/grant)
         for (item in planned) {
             val previous = prevById[item.id]
             val unchanged = previous != null &&
                 previous.fireAtEpochMs == item.fireAtEpochMs &&
                 previous.requestCode == item.requestCode
-            if (forceReapply || !unchanged) {
+            if (effectiveForce || !unchanged) {
                 scheduleWithGracefulFallback(item)
             }
         }
@@ -394,6 +415,7 @@ class LocalNotificationCoordinator(
             activeAlarms = planned,
             lastSyncEpochMs = if (syncedNow) now else current.lastSyncEpochMs,
             lastSyncError = if (syncedNow) null else current.lastSyncError,
+            lastCanScheduleExact = canExact,
         )
         persistence.saveState(nextState)
         onStateChanged(nextState)

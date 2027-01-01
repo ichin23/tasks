@@ -171,4 +171,83 @@ class NotificationReceiversTest {
         assertTrue(blockFail is NotificationActionOutcome.Failure)
         assertTrue((blockFail as NotificationActionOutcome.Failure).userMessage.contains("concluir"))
     }
+
+    @Test
+    fun merge_sync_snapshot_preserves_cached_hydration_and_workouts_on_transient_endpoint_error() {
+        val prevHydration = HydrationStatus(
+            date = "2027-01-02",
+            settings = HydrationSettings(enabled = true, dailyGoalMl = 2500, defaultCupMl = 250),
+            todayTotalMl = 750,
+            remainingMl = 1750,
+        )
+        val prevModules = FeatureModules(hydration = true, workouts = true)
+        val previous = CachedNotificationData(
+            overview = ScheduleOverview(generatedAt = "old"),
+            hydration = prevHydration,
+            workoutDashboard = null,
+            modules = prevModules,
+        )
+        val freshOverview = ScheduleOverview(generatedAt = "new")
+
+        // Transient error: freshHydration == null while hydration module is still enabled -> keep prevHydration
+        val mergedOnError = mergeSyncedSnapshot(
+            previous = previous,
+            freshOverview = freshOverview,
+            freshSettings = null,
+            freshHydration = null,
+            freshWorkouts = null,
+            fallbackModules = FeatureModules(hydration = false),
+        )
+        assertEquals("new", mergedOnError.overview?.generatedAt)
+        assertEquals(prevModules, mergedOnError.modules)
+        assertEquals(750, mergedOnError.hydration?.todayTotalMl)
+
+        // Explicit module disable from server -> hydration cleared to null
+        val mergedDisabled = mergeSyncedSnapshot(
+            previous = previous,
+            freshOverview = freshOverview,
+            freshSettings = AppSettings(modules = FeatureModules(hydration = false, workouts = false)),
+            freshHydration = null,
+            freshWorkouts = null,
+            fallbackModules = FeatureModules(),
+        )
+        assertEquals(null, mergedDisabled.hydration)
+        assertFalse(mergedDisabled.modules.hydration)
+    }
+
+    @Test
+    fun pre_fire_hydration_result_carries_fresh_hydration_for_post_fire_reschedule() {
+        val freshHydration = HydrationStatus(
+            date = "2027-01-02",
+            settings = HydrationSettings(enabled = true, dailyGoalMl = 3000, defaultCupMl = 300, reminderIntervalMinutes = 60),
+            todayTotalMl = 600,
+            remainingMl = 2400,
+        )
+        val planned = com.pedro.routine.notifications.PlannedNotification(
+            id = "hydration:100",
+            requestCode = 10,
+            kind = com.pedro.routine.notifications.LocalNotificationKind.HYDRATION,
+            fireAtEpochMs = 100L,
+            title = "💧 Hora de beber água",
+            body = "old",
+            hydrationCupMl = 250,
+        )
+        val outcome = PreFireOutcome(
+            notificationToShow = planned.copy(hydrationCupMl = 300),
+            freshHydration = freshHydration,
+        )
+        val merged = mergePreFireSnapshot(
+            cached = CachedNotificationData(
+                hydration = HydrationStatus(
+                    date = "2027-01-02",
+                    settings = HydrationSettings(enabled = true, dailyGoalMl = 2500, defaultCupMl = 250, reminderIntervalMinutes = 90),
+                    todayTotalMl = 0,
+                    remainingMl = 2500,
+                ),
+            ),
+            outcome = outcome,
+        )
+        assertEquals(600, merged.hydration?.todayTotalMl)
+        assertEquals(60, merged.hydration?.settings?.reminderIntervalMinutes)
+    }
 }

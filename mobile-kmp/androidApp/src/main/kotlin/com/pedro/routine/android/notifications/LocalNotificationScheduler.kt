@@ -16,6 +16,7 @@ import androidx.work.WorkManager
 import com.pedro.routine.android.AndroidConfigStorage
 import com.pedro.routine.android.widget.LinityTasksWidget
 import com.pedro.routine.android.widget.SharedPrefsWidgetCacheStore
+import com.pedro.routine.model.AppSettings
 import com.pedro.routine.model.FeatureModules
 import com.pedro.routine.model.HydrationStatus
 import com.pedro.routine.model.ScheduleOverview
@@ -158,9 +159,11 @@ object LocalNotificationScheduler {
     }
 
     fun cancelAll(context: Context, clearCache: Boolean = false): LocalNotificationRuntimeState {
-        val state = coordinator(context).cancelAll(clearCache = clearCache)
-        if (clearCache || !state.prefs.enabled) {
-            cancelPeriodicSync(context)
+        val appContext = context.applicationContext
+        val state = coordinator(appContext).cancelAll(clearCache = clearCache)
+        val isConfigured = AndroidConfigStorage(appContext).load().isConfigured
+        if (!state.prefs.enabled || !isConfigured) {
+            cancelPeriodicSync(appContext)
         }
         return state
     }
@@ -233,28 +236,40 @@ object LocalNotificationScheduler {
             return false
         }
 
+        val previousSnapshot = loadCachedSnapshot(appContext)
         val api = RoutineApiClient(cfg.serverUrl, cfg.authToken)
         return try {
             val overview = withTimeout(SYNC_TIMEOUT_MS) { api.overview() }
             val settings = runCatching { withTimeout(SYNC_TIMEOUT_MS) { api.appSettings() } }.getOrNull()
-            val modules = settings?.modules ?: cfg.modules
-            val hydration = if (modules.hydration) {
+            val effectiveModules = settings?.modules
+                ?: previousSnapshot.takeIf { it.overview != null || it.hydration != null }?.modules
+                ?: cfg.modules
+            val hydration = if (effectiveModules.hydration) {
                 runCatching { withTimeout(SYNC_TIMEOUT_MS) { api.hydrationStatus() } }.getOrNull()
             } else {
                 null
             }
-            val workouts = if (modules.workouts) {
+            val workouts = if (effectiveModules.workouts) {
                 runCatching { withTimeout(SYNC_TIMEOUT_MS) { api.workoutDashboard() } }.getOrNull()
             } else {
                 null
             }
 
+            val merged = mergeSyncedSnapshot(
+                previous = previousSnapshot,
+                freshOverview = overview,
+                freshSettings = settings,
+                freshHydration = hydration,
+                freshWorkouts = workouts,
+                fallbackModules = cfg.modules,
+            )
+
             rescheduleFromData(
                 context = appContext,
-                overview = overview,
-                hydration = hydration,
-                workoutDashboard = workouts,
-                modules = modules,
+                overview = merged.overview,
+                hydration = merged.hydration,
+                workoutDashboard = merged.workoutDashboard,
+                modules = merged.modules,
                 syncedNow = true,
             )
 
@@ -275,4 +290,32 @@ object LocalNotificationScheduler {
             api.close()
         }
     }
+}
+
+internal fun mergeSyncedSnapshot(
+    previous: CachedNotificationData,
+    freshOverview: ScheduleOverview,
+    freshSettings: AppSettings?,
+    freshHydration: HydrationStatus?,
+    freshWorkouts: WorkoutDashboardResponse?,
+    fallbackModules: FeatureModules,
+): CachedNotificationData {
+    val hasPriorSnapshot = previous.overview != null || previous.hydration != null || previous.workoutDashboard != null
+    val modules = freshSettings?.modules ?: if (hasPriorSnapshot) previous.modules else fallbackModules
+    val hydration = if (modules.hydration) {
+        freshHydration ?: previous.hydration
+    } else {
+        null
+    }
+    val workouts = if (modules.workouts) {
+        freshWorkouts ?: previous.workoutDashboard
+    } else {
+        null
+    }
+    return CachedNotificationData(
+        overview = freshOverview,
+        hydration = hydration,
+        workoutDashboard = workouts,
+        modules = modules,
+    )
 }

@@ -301,8 +301,12 @@ fun planLocalNotifications(
         val intervalMs = hs.reminderIntervalMinutes.coerceAtLeast(15) * MINUTE_MS
         val sleepIntervals = if (hs.respectSleepBlocks) extractSleepIntervals(overview) else emptyList()
 
-        // Today's slots (only if goal not reached)
-        if (!hydration.goalReached && hydration.todayTotalMl < hs.dailyGoalMl) {
+        // Today's slots (only if goal not reached for today's snapshot)
+        val isTodaySnapshot = hydration.date.isBlank() || hydration.date == today.toString()
+        val effectiveTodayTotalMl = if (isTodaySnapshot) hydration.todayTotalMl else 0
+        val effectiveGoalReached = isTodaySnapshot && hydration.goalReached
+
+        if (!effectiveGoalReached && effectiveTodayTotalMl < hs.dailyGoalMl) {
             val windowStartToday = localDateTimeToEpochMs(today, hs.activeStartMinute, timeZone)
             val windowEndToday = localDateTimeToEpochMs(today, hs.activeEndMinute, timeZone)
             if (windowEndToday > windowStartToday) {
@@ -325,7 +329,7 @@ fun planLocalNotifications(
                 }
 
                 val body = formatHydrationBody(
-                    todayTotalMl = hydration.todayTotalMl,
+                    todayTotalMl = effectiveTodayTotalMl,
                     dailyGoalMl = hs.dailyGoalMl,
                     defaultCupMl = hs.defaultCupMl,
                 )
@@ -453,7 +457,7 @@ fun evaluateHydrationPreFire(
 
     val intervalMs = freshHydration.settings.reminderIntervalMinutes.coerceAtLeast(15) * MINUTE_MS
     val lastLoggedMs = freshHydration.lastLoggedAt?.let(::parseInstantOrNull)?.toEpochMilliseconds()
-    if (lastLoggedMs != null && (nowEpochMs - lastLoggedMs) in 0 until intervalMs) {
+    if (lastLoggedMs != null && (nowEpochMs - lastLoggedMs) in (-BLOCK_DRIFT_TOLERANCE_MS) until intervalMs) {
         return PreFireDecision.SkipAndReschedule("water_logged_recently")
     }
 
@@ -488,3 +492,9 @@ fun refreshMorningBriefingCopy(
     val freshBody = buildMorningBriefingBody(date, timeZone, freshOverview, freshWorkouts, modules)
     return planned.copy(body = freshBody)
 }
+
+fun shouldShowBlockedNotificationBanner(
+    hasNotificationPermission: Boolean,
+    permanentlyDenied: Boolean,
+    notificationsEnabled: Boolean,
+): Boolean = !hasNotificationPermission && (permanentlyDenied || notificationsEnabled)

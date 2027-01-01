@@ -564,4 +564,112 @@ class LocalNotificationPlannerTest {
             evaluateHydrationPreFire(plannedHydration, now, freshHydrationDue, sleepingOv, FeatureModules()),
         )
     }
+
+    @Test
+    fun stale_previous_day_hydration_date_does_not_suppress_today_or_leak_yesterday_total() {
+        val now = epochMs("2027-01-02T09:00")
+        val prefs = LocalNotificationPrefs(
+            enabled = true,
+            blockRemindersEnabled = false,
+            morningBriefingEnabled = false,
+            eveningCheckinEnabled = false,
+        )
+        val yesterdaysCompleted = HydrationStatus(
+            date = "2027-01-01",
+            settings = HydrationSettings(
+                enabled = true,
+                dailyGoalMl = 2500,
+                defaultCupMl = 250,
+                reminderIntervalMinutes = 90,
+                activeStartMinute = 8 * 60,
+                activeEndMinute = 22 * 60,
+            ),
+            todayTotalMl = 2500,
+            remainingMl = 0,
+            goalReached = true,
+            lastLoggedAt = isoUtc("2027-01-01T21:00"),
+        )
+
+        val planned = planLocalNotifications(
+            nowEpochMs = now,
+            timeZone = tz,
+            prefs = prefs,
+            modules = FeatureModules(hydration = true),
+            overview = ScheduleOverview(generatedAt = ""),
+            hydration = yesterdaysCompleted,
+            workoutDashboard = null,
+        ).filter { it.kind == LocalNotificationKind.HYDRATION }
+
+        assertTrue(planned.isNotEmpty())
+        assertEquals(epochMs("2027-01-02T09:30"), planned.first().fireAtEpochMs)
+        assertTrue(planned.first().body.contains("Comece sua hidratação"))
+    }
+
+    @Test
+    fun hydration_pre_fire_suppresses_recent_log_with_minor_server_ahead_clock_skew() {
+        val now = epochMs("2027-01-02T11:00")
+        val planned = PlannedNotification(
+            id = "hydration:$now",
+            requestCode = 3003,
+            kind = LocalNotificationKind.HYDRATION,
+            fireAtEpochMs = now,
+            title = "💧 Hora de beber água",
+            body = "old",
+            hydrationCupMl = 250,
+        )
+        // Server clock 3s ahead of device clock right after desktop water log
+        val slightSkew = HydrationStatus(
+            date = "2027-01-02",
+            settings = HydrationSettings(enabled = true, dailyGoalMl = 2500, defaultCupMl = 250, reminderIntervalMinutes = 90),
+            todayTotalMl = 500,
+            remainingMl = 2000,
+            goalReached = false,
+            lastLoggedAt = Instant.fromEpochMilliseconds(now + 3_000L).toString(),
+        )
+        assertIs<PreFireDecision.SkipAndReschedule>(
+            evaluateHydrationPreFire(planned, now, slightSkew, ScheduleOverview(generatedAt = ""), FeatureModules()),
+        )
+
+        // Far-future bogus timestamp (> 5 min ahead) should NOT permanently mute hydration
+        val farFuture = slightSkew.copy(lastLoggedAt = Instant.fromEpochMilliseconds(now + 10 * 60_000L).toString())
+        assertIs<PreFireDecision.Fire>(
+            evaluateHydrationPreFire(planned, now, farFuture, ScheduleOverview(generatedAt = ""), FeatureModules()),
+        )
+    }
+
+    @Test
+    fun blocked_notification_banner_hidden_on_fresh_unprompted_install_and_shown_when_denied_or_enabled() {
+        // Fresh Android 13+ install before user ever toggles or gets prompted -> do NOT show red "blocked"
+        assertFalse(
+            shouldShowBlockedNotificationBanner(
+                hasNotificationPermission = false,
+                permanentlyDenied = false,
+                notificationsEnabled = false,
+            ),
+        )
+        // Permanently denied after user prompt -> show blocked banner
+        assertTrue(
+            shouldShowBlockedNotificationBanner(
+                hasNotificationPermission = false,
+                permanentlyDenied = true,
+                notificationsEnabled = false,
+            ),
+        )
+        // Enabled previously, then revoked in OS Settings -> show blocked banner
+        assertTrue(
+            shouldShowBlockedNotificationBanner(
+                hasNotificationPermission = false,
+                permanentlyDenied = false,
+                notificationsEnabled = true,
+            ),
+        )
+        // Permission granted -> never show blocked banner
+        assertFalse(
+            shouldShowBlockedNotificationBanner(
+                hasNotificationPermission = true,
+                permanentlyDenied = true,
+                notificationsEnabled = true,
+            ),
+        )
+    }
 }

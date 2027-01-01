@@ -6,6 +6,9 @@ import android.content.Intent
 import android.util.Log
 import com.pedro.routine.android.AndroidConfigStorage
 import com.pedro.routine.model.BlockKind
+import com.pedro.routine.model.HydrationStatus
+import com.pedro.routine.model.ScheduleOverview
+import com.pedro.routine.model.WorkoutDashboardResponse
 import com.pedro.routine.network.RoutineApiClient
 import com.pedro.routine.notifications.LocalNotificationKind
 import com.pedro.routine.notifications.PlannedNotification
@@ -51,14 +54,26 @@ class NotificationAlarmReceiver : BroadcastReceiver() {
         val planned = LocalNotificationScheduler.findActiveAlarm(context, notificationId) ?: return
         if (!isCategoryEnabled(runtime.prefs, planned.kind)) return
 
-        val finalNotification = runBestEffortPreFireCheck(context, planned) ?: return
+        val cachedBeforeFire = LocalNotificationScheduler.loadCachedSnapshot(context)
+        val outcome = runBestEffortPreFireCheck(context, planned, cachedBeforeFire)
+        val finalNotification = outcome.notificationToShow ?: return
 
         LocalNotificationScheduler.markFired(context, planned.id, planned.kind)
         LinityNotificationHelper.showPlannedNotification(context, finalNotification)
 
-        // If this was a hydration reminder, reschedule immediately using the new lastHydrationFiredAt anchor
-        if (planned.kind == LocalNotificationKind.HYDRATION) {
-            LocalNotificationScheduler.rescheduleFromCache(context)
+        val mergedSnapshot = mergePreFireSnapshot(cachedBeforeFire, outcome)
+        val hasFreshData = outcome.freshOverview != null ||
+            outcome.freshHydration != null ||
+            outcome.freshWorkouts != null
+        if (planned.kind == LocalNotificationKind.HYDRATION || hasFreshData) {
+            LocalNotificationScheduler.rescheduleFromData(
+                context = context,
+                overview = mergedSnapshot.overview,
+                hydration = mergedSnapshot.hydration,
+                workoutDashboard = mergedSnapshot.workoutDashboard,
+                modules = mergedSnapshot.modules,
+                syncedNow = hasFreshData,
+            )
         }
     }
 
@@ -80,15 +95,15 @@ class NotificationAlarmReceiver : BroadcastReceiver() {
     private suspend fun runBestEffortPreFireCheck(
         context: Context,
         planned: PlannedNotification,
-    ): PlannedNotification? {
+        cached: CachedNotificationData,
+    ): PreFireOutcome {
         if (planned.kind == LocalNotificationKind.EVENING_CHECKIN || planned.kind == LocalNotificationKind.TEST) {
-            return planned
+            return PreFireOutcome(notificationToShow = planned)
         }
 
         val cfg = AndroidConfigStorage(context).load()
-        if (!cfg.isConfigured) return planned
+        if (!cfg.isConfigured) return PreFireOutcome(notificationToShow = planned)
 
-        val cached = LocalNotificationScheduler.loadCachedSnapshot(context)
         val nowMs = System.currentTimeMillis()
         val tz = TimeZone.currentSystemDefault()
         val api = RoutineApiClient(cfg.serverUrl, cfg.authToken)
@@ -112,7 +127,11 @@ class NotificationAlarmReceiver : BroadcastReceiver() {
                                 modules = cached.modules,
                             )
                         ) {
-                            is PreFireDecision.Fire -> decision.notification
+                            is PreFireDecision.Fire -> PreFireOutcome(
+                                notificationToShow = decision.notification,
+                                freshOverview = freshOverview,
+                                freshWorkouts = freshWorkouts,
+                            )
                             is PreFireDecision.SkipAndReschedule -> {
                                 Log.d(TAG, "Suppressing stale block alert ${planned.id}: ${decision.reason}")
                                 LocalNotificationScheduler.rescheduleFromData(
@@ -123,7 +142,7 @@ class NotificationAlarmReceiver : BroadcastReceiver() {
                                     modules = cached.modules,
                                     syncedNow = true,
                                 )
-                                null
+                                PreFireOutcome(notificationToShow = null)
                             }
                         }
                     }
@@ -139,7 +158,10 @@ class NotificationAlarmReceiver : BroadcastReceiver() {
                                 modules = cached.modules,
                             )
                         ) {
-                            is PreFireDecision.Fire -> decision.notification
+                            is PreFireDecision.Fire -> PreFireOutcome(
+                                notificationToShow = decision.notification,
+                                freshHydration = freshHydration,
+                            )
                             is PreFireDecision.SkipAndReschedule -> {
                                 Log.d(TAG, "Suppressing stale hydration alert ${planned.id}: ${decision.reason}")
                                 LocalNotificationScheduler.rescheduleFromData(
@@ -150,7 +172,7 @@ class NotificationAlarmReceiver : BroadcastReceiver() {
                                     modules = cached.modules,
                                     syncedNow = true,
                                 )
-                                null
+                                PreFireOutcome(notificationToShow = null)
                             }
                         }
                     }
@@ -162,21 +184,26 @@ class NotificationAlarmReceiver : BroadcastReceiver() {
                         } else {
                             cached.workoutDashboard
                         }
-                        refreshMorningBriefingCopy(
-                            planned = planned,
-                            timeZone = tz,
+                        PreFireOutcome(
+                            notificationToShow = refreshMorningBriefingCopy(
+                                planned = planned,
+                                timeZone = tz,
+                                freshOverview = freshOverview,
+                                freshWorkouts = freshWorkouts,
+                                modules = cached.modules,
+                            ),
                             freshOverview = freshOverview,
                             freshWorkouts = freshWorkouts,
-                            modules = cached.modules,
                         )
                     }
 
-                    LocalNotificationKind.EVENING_CHECKIN, LocalNotificationKind.TEST -> planned
+                    LocalNotificationKind.EVENING_CHECKIN, LocalNotificationKind.TEST ->
+                        PreFireOutcome(notificationToShow = planned)
                 }
             }
         } catch (t: Throwable) {
             Log.d(TAG, "Pre-fire check fell back to offline cached alert: ${t.message}")
-            planned
+            PreFireOutcome(notificationToShow = planned)
         } finally {
             api.close()
         }
@@ -190,3 +217,19 @@ class NotificationAlarmReceiver : BroadcastReceiver() {
         const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     }
 }
+
+internal data class PreFireOutcome(
+    val notificationToShow: PlannedNotification?,
+    val freshOverview: ScheduleOverview? = null,
+    val freshHydration: HydrationStatus? = null,
+    val freshWorkouts: WorkoutDashboardResponse? = null,
+)
+
+internal fun mergePreFireSnapshot(
+    cached: CachedNotificationData,
+    outcome: PreFireOutcome,
+): CachedNotificationData = cached.copy(
+    overview = outcome.freshOverview ?: cached.overview,
+    hydration = outcome.freshHydration ?: cached.hydration,
+    workoutDashboard = outcome.freshWorkouts ?: cached.workoutDashboard,
+)

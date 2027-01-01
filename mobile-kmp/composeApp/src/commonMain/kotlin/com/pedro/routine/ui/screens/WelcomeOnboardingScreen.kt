@@ -62,6 +62,7 @@ import com.pedro.routine.model.OnboardingProbeResult
 import com.pedro.routine.model.UpdateGoogleCalendarSettingsRequest
 import com.pedro.routine.model.pullableCalendars
 import com.pedro.routine.model.resolveOnboardingSubmitCredentials
+import com.pedro.routine.notifications.shouldShowBlockedNotificationBanner
 import com.pedro.routine.state.RoutineUiState
 import com.pedro.routine.ui.components.appModuleIcon
 import com.pedro.routine.ui.theme.ExpressiveActionButton
@@ -1299,7 +1300,13 @@ private fun OnboardingFinishStep(
                         )
                     }
 
-                    if (!localNotificationUiState.hasNotificationPermission) {
+                    if (
+                        shouldShowBlockedNotificationBanner(
+                            hasNotificationPermission = localNotificationUiState.hasNotificationPermission,
+                            permanentlyDenied = localNotificationUiState.notificationPermissionPermanentlyDenied,
+                            notificationsEnabled = localNotificationUiState.prefs.enabled,
+                        )
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,

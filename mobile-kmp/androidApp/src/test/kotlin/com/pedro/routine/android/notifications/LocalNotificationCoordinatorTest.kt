@@ -329,4 +329,80 @@ class LocalNotificationCoordinatorTest {
         val nextHydration = afterFire.activeAlarms.first { it.kind == LocalNotificationKind.HYDRATION }
         assertEquals(epochMs("2027-01-02T11:05"), nextHydration.fireAtEpochMs)
     }
+
+    @Test
+    fun exact_alarm_revocation_forces_reapply_with_inexact_backend_even_when_ids_unchanged() {
+        val now = epochMs("2027-01-02T08:00")
+        val backend = FakeAlarmBackend(allowExact = true)
+        val persistence = FakePersistence(
+            initialized = true,
+            state = LocalNotificationRuntimeState(
+                prefs = LocalNotificationPrefs(
+                    enabled = true,
+                    blockRemindersEnabled = true,
+                    morningBriefingEnabled = false,
+                    eveningCheckinEnabled = false,
+                ),
+            ),
+        )
+        val coordinator = LocalNotificationCoordinator(
+            persistence = persistence,
+            alarmBackend = backend,
+            hasNotificationPermission = { true },
+            clockMs = { now },
+            timeZone = { tz },
+        )
+        val overview = ScheduleOverview(
+            generatedAt = "",
+            blocks = listOf(
+                TimeBlock(
+                    id = "b1",
+                    kind = BlockKind.WORK,
+                    title = "Daily",
+                    startAt = isoUtc("2027-01-02T09:00"),
+                    endAt = isoUtc("2027-01-02T09:30"),
+                ),
+            ),
+        )
+        coordinator.rescheduleFromData(overview, null, null, FeatureModules(hydration = false))
+        assertEquals(1, backend.exactScheduled.size)
+        assertEquals(0, backend.inexactScheduled.size)
+
+        // OS revokes SCHEDULE_EXACT_ALARM (wiping exact alarms); next sync/resume runs with forceReapply=false
+        backend.allowExact = false
+        coordinator.rescheduleFromCache(forceReapply = false)
+        assertEquals(1, backend.inexactScheduled.size)
+        assertEquals(false, persistence.loadState().lastCanScheduleExact)
+    }
+
+    @Test
+    fun cancel_all_with_clear_cache_resets_fired_ids_and_hydration_anchor() {
+        val now = epochMs("2027-01-02T09:00")
+        val backend = FakeAlarmBackend(allowExact = true)
+        val persistence = FakePersistence(
+            initialized = true,
+            state = LocalNotificationRuntimeState(
+                prefs = LocalNotificationPrefs(
+                    enabled = true,
+                    blockRemindersEnabled = false,
+                    morningBriefingEnabled = false,
+                    eveningCheckinEnabled = false,
+                ),
+            ),
+        )
+        val coordinator = LocalNotificationCoordinator(
+            persistence = persistence,
+            alarmBackend = backend,
+            hasNotificationPermission = { true },
+            clockMs = { now },
+            timeZone = { tz },
+        )
+        coordinator.markFired("hydration:123", LocalNotificationKind.HYDRATION)
+        assertEquals(now, persistence.loadState().lastHydrationFiredAtEpochMs)
+        assertTrue(persistence.loadFiredIds().containsKey("hydration:123"))
+
+        coordinator.cancelAll(clearCache = true)
+        assertEquals(null, persistence.loadState().lastHydrationFiredAtEpochMs)
+        assertTrue(persistence.loadFiredIds().isEmpty())
+    }
 }

@@ -57,6 +57,7 @@ import com.pedro.routine.model.pullableCalendars
 import com.pedro.routine.model.writableCalendars
 import com.pedro.routine.notifications.LocalNotificationPrefs
 import com.pedro.routine.notifications.isValidHhMm
+import com.pedro.routine.notifications.shouldShowBlockedNotificationBanner
 import com.pedro.routine.state.ConnectionStatus
 import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
@@ -76,6 +77,7 @@ import com.pedro.routine.ui.theme.tabularMono
 data class LocalNotificationUiState(
     val prefs: LocalNotificationPrefs = LocalNotificationPrefs(),
     val hasNotificationPermission: Boolean = true,
+    val notificationPermissionPermanentlyDenied: Boolean = false,
     val canScheduleExactAlarms: Boolean = true,
     val scheduledCount: Int = 0,
     val nextHydrationReminderEpochMs: Long? = null,
@@ -1058,7 +1060,13 @@ private fun LocalNotificationSettingsCard(
             )
         }
 
-        if (!uiState.hasNotificationPermission) {
+        if (
+            shouldShowBlockedNotificationBanner(
+                hasNotificationPermission = uiState.hasNotificationPermission,
+                permanentlyDenied = uiState.notificationPermissionPermanentlyDenied,
+                notificationsEnabled = prefs.enabled,
+            )
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
