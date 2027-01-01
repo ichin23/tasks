@@ -19,6 +19,11 @@ pub struct AppConfig {
     pub openai_compat_base_url: String,
     pub openai_compat_api_key: String,
     pub openai_compat_model: String,
+    pub notification_provider: String,
+    pub ntfy_base_url: String,
+    pub ntfy_public_base_url: Option<String>,
+    pub ntfy_topic: String,
+    pub ntfy_token: String,
     pub waha_base_url: String,
     pub waha_session: String,
     pub waha_api_key: String,
@@ -74,6 +79,28 @@ impl AppConfig {
             .filter(|s| !s.is_empty())
             .collect();
 
+        let ntfy_topic = env::var("NTFY_TOPIC")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default();
+        let whatsapp_primary_chat_id = env::var("WHATSAPP_PRIMARY_CHAT_ID")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default();
+        let notification_provider = env::var("NOTIFICATION_PROVIDER")
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| {
+                if !ntfy_topic.is_empty() {
+                    "ntfy".into()
+                } else if !whatsapp_primary_chat_id.is_empty() {
+                    "waha".into()
+                } else {
+                    "ntfy".into()
+                }
+            });
+
         Self {
             bind_addr: env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),
             database_url: env::var("DATABASE_URL")
@@ -98,13 +125,25 @@ impl AppConfig {
             openai_compat_api_key: env::var("OPENAI_COMPAT_API_KEY").unwrap_or_default(),
             openai_compat_model: env::var("OPENAI_COMPAT_MODEL")
                 .unwrap_or_else(|_| "gpt-4o-mini".into()),
+            notification_provider,
+            ntfy_base_url: env::var("NTFY_BASE_URL")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "http://ntfy".into()),
+            ntfy_public_base_url: env::var("NTFY_PUBLIC_BASE_URL")
+                .ok()
+                .map(|v| v.trim().trim_end_matches('/').to_string())
+                .filter(|v| !v.is_empty()),
+            ntfy_topic,
+            ntfy_token: env::var("NTFY_TOKEN").unwrap_or_default(),
             waha_base_url: env::var("WAHA_BASE_URL")
                 .unwrap_or_else(|_| "http://localhost:3000".into()),
             waha_session: env::var("WAHA_SESSION").unwrap_or_else(|_| "default".into()),
             waha_api_key: env::var("WAHA_API_KEY").unwrap_or_default(),
             waha_webhook_secret: env::var("WAHA_WEBHOOK_SECRET").unwrap_or_default(),
             whatsapp_allowed_chat_ids,
-            whatsapp_primary_chat_id: env::var("WHATSAPP_PRIMARY_CHAT_ID").unwrap_or_default(),
+            whatsapp_primary_chat_id,
             reminder_lead_minutes: env::var("REMINDER_LEAD_MINUTES")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -114,5 +153,66 @@ impl AppConfig {
             evening_checkin_time: env::var("EVENING_CHECKIN_TIME")
                 .unwrap_or_else(|_| "21:30".into()),
         }
+    }
+
+    pub fn primary_notification_target(&self) -> &str {
+        match self.notification_provider.trim().to_ascii_lowercase().as_str() {
+            "ntfy" => self.ntfy_topic.trim(),
+            "waha" => self.whatsapp_primary_chat_id.trim(),
+            _ => "",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppConfig;
+
+    fn sample_config(provider: &str, topic: &str, chat: &str) -> AppConfig {
+        AppConfig {
+            bind_addr: "127.0.0.1:8080".into(),
+            database_url: "sqlite::memory:".into(),
+            api_auth_token: "token".into(),
+            mcp_auth_token: "token".into(),
+            mcp_public_base_url: None,
+            mcp_oauth_password: "pass".into(),
+            mcp_allow_static_token: false,
+            mcp_oauth_static_client_id: None,
+            mcp_oauth_static_client_secret: None,
+            mcp_oauth_static_redirect_uris: vec![],
+            local_tz_offset_minutes: -180,
+            llm_provider: "gemini".into(),
+            gemini_api_key: String::new(),
+            gemini_model: "gemini-2.5-flash".into(),
+            openai_compat_base_url: String::new(),
+            openai_compat_api_key: String::new(),
+            openai_compat_model: String::new(),
+            notification_provider: provider.into(),
+            ntfy_base_url: "http://ntfy".into(),
+            ntfy_public_base_url: None,
+            ntfy_topic: topic.into(),
+            ntfy_token: String::new(),
+            waha_base_url: String::new(),
+            waha_session: "default".into(),
+            waha_api_key: String::new(),
+            waha_webhook_secret: String::new(),
+            whatsapp_allowed_chat_ids: vec![],
+            whatsapp_primary_chat_id: chat.into(),
+            reminder_lead_minutes: 15,
+            morning_briefing_time: "07:30".into(),
+            evening_checkin_time: "21:30".into(),
+        }
+    }
+
+    #[test]
+    fn resolves_primary_notification_target_by_provider() {
+        let ntfy = sample_config("ntfy", "routine-p1-abc", "5511@c.us");
+        assert_eq!(ntfy.primary_notification_target(), "routine-p1-abc");
+
+        let waha = sample_config("waha", "routine-p1-abc", "5511@c.us");
+        assert_eq!(waha.primary_notification_target(), "5511@c.us");
+
+        let none = sample_config("none", "routine-p1-abc", "5511@c.us");
+        assert_eq!(none.primary_notification_target(), "");
     }
 }

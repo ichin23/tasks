@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use anyhow::Result;
 use routine_server::agent::PersonalAgent;
 use routine_server::config::AppConfig;
@@ -7,7 +5,7 @@ use routine_server::daemon::spawn_reminder_daemon;
 use routine_server::db::Database;
 use routine_server::http::{AppState, build_router};
 use routine_server::llm::build_llm_provider;
-use routine_server::messaging::waha::WahaClient;
+use routine_server::messaging::build_messaging_channel;
 use routine_server::service::RoutineService;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -22,11 +20,7 @@ async fn main() -> Result<()> {
     let config = AppConfig::from_env();
     let db = Database::connect(&config.database_url).await?;
     let llm = build_llm_provider(&config);
-    let messenger = Arc::new(WahaClient::new(
-        config.waha_base_url.clone(),
-        config.waha_session.clone(),
-        config.waha_api_key.clone(),
-    ));
+    let messenger = build_messaging_channel(&config);
 
     let service = RoutineService::new(db, config.clone());
     let agent = PersonalAgent::new(service.clone(), llm.clone());
@@ -43,9 +37,10 @@ async fn main() -> Result<()> {
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(&config.bind_addr).await?;
     info!(
-        "routine-server listening on {} (llm_provider={})",
+        "routine-server listening on {} (llm_provider={}, notification_provider={})",
         config.bind_addr,
-        llm.provider_name()
+        llm.provider_name(),
+        config.notification_provider
     );
     axum::serve(listener, app).await?;
     Ok(())

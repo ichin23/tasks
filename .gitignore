@@ -1,7 +1,11 @@
 /target
 **/*.rs.bk
 .env
+.env.p2
 data/
+data-p2/
+ntfy-cache/
+ntfy-etc/
 waha-sessions/
 *.db
 *.db-shm

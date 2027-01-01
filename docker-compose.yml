@@ -1,5 +1,28 @@
 services:
+  ntfy:
+    image: binwiederhier/ntfy:latest
+    container_name: routine-ntfy
+    command:
+      - serve
+    restart: unless-stopped
+    ports:
+      # Accessible via localhost / Tailscale IP for the ntfy mobile/desktop app
+      - "2586:80"
+    environment:
+      - TZ=${TZ:-America/Sao_Paulo}
+      - NTFY_CACHE_FILE=/var/cache/ntfy/cache.db
+      - NTFY_BEHIND_PROXY=true
+      # Optional: configure both in .env if exposing ntfy over HTTPS (e.g. Tailscale Funnel) for iOS push
+      - NTFY_BASE_URL=${NTFY_PUBLIC_BASE_URL:-}
+      - NTFY_UPSTREAM_BASE_URL=${NTFY_UPSTREAM_BASE_URL:-}
+    volumes:
+      - ./ntfy-cache:/var/cache/ntfy
+      - ./ntfy-etc:/etc/ntfy
+    networks:
+      - routine-net
+
   routine-server:
+    image: routine-server:local
     build:
       context: .
       dockerfile: Dockerfile
@@ -8,18 +31,40 @@ services:
     env_file:
       - .env
     ports:
-      # Bind only on localhost / Tailscale IP in production if preferred
+      # Pessoa 1 — bind on localhost / Tailscale IP in production if preferred
       - "8080:8080"
     volumes:
       - ./data:/data
     depends_on:
-      - waha
+      - ntfy
     networks:
       - routine-net
 
+  routine-server-2:
+    image: routine-server:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: routine-server-2
+    restart: unless-stopped
+    env_file:
+      - .env.p2
+    ports:
+      # Pessoa 2 — isolated database, tokens, ntfy topic, and MCP OAuth (:8443 Funnel)
+      - "8081:8080"
+    volumes:
+      - ./data-p2:/data
+    depends_on:
+      - ntfy
+    networks:
+      - routine-net
+
+  # Optional legacy WhatsApp bridge (start with: docker compose --profile waha up -d)
   waha:
     image: devlikeapro/waha:latest
     container_name: routine-waha
+    profiles:
+      - waha
     restart: unless-stopped
     ports:
       # Local dashboard for scanning QR code on initial setup
@@ -31,7 +76,6 @@ services:
       - WAHA_DASHBOARD_USERNAME=${WAHA_DASHBOARD_USERNAME:-admin}
       - WAHA_DASHBOARD_PASSWORD=${WAHA_DASHBOARD_PASSWORD:-change-me-waha-dashboard-password}
       - WHATSAPP_ALLOWED_CHAT_IDS=${WHATSAPP_ALLOWED_CHAT_IDS:-}
-      # Default chat ID where proactive reminders / daily briefings are sent
       - WHATSAPP_PRIMARY_CHAT_ID=${WHATSAPP_PRIMARY_CHAT_ID:-}
       - WHATSAPP_HOOK_URL=http://routine-server:8080/webhooks/waha
       - WHATSAPP_HOOK_EVENTS=message,session.status
