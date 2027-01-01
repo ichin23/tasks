@@ -2,6 +2,7 @@ pub mod agent;
 pub mod config;
 pub mod daemon;
 pub mod db;
+pub mod google_calendar;
 pub mod http;
 pub mod hydration;
 pub mod llm;
