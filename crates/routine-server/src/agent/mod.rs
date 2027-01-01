@@ -1123,14 +1123,12 @@ Propostas pendentes de aprovação:
                             .ok_or_else(|| anyhow::anyhow!("end_hhmm inválido: {e}"))?,
                         None => parse_hhmm(&cur_end.format("%H:%M").to_string()).unwrap_or(0),
                     };
+                    if end_min <= start_min {
+                        anyhow::bail!("Horário final deve ser depois do horário inicial.");
+                    }
                     let start_time =
                         NaiveTime::from_hms_opt((start_min / 60) as u32, (start_min % 60) as u32, 0)
                             .ok_or_else(|| anyhow::anyhow!("horário inicial inválido"))?;
-                    let end_date = if end_min > start_min {
-                        date
-                    } else {
-                        date + Duration::days(1)
-                    };
                     let end_time = NaiveTime::from_hms_opt(
                         ((end_min % 1440) / 60) as u32,
                         (end_min % 60) as u32,
@@ -1143,7 +1141,7 @@ Propostas pendentes de aprovação:
                         .ok_or_else(|| anyhow::anyhow!("data/hora inicial inválida"))?
                         .with_timezone(&Utc);
                     block.end_at = offset
-                        .from_local_datetime(&end_date.and_time(end_time))
+                        .from_local_datetime(&date.and_time(end_time))
                         .single()
                         .ok_or_else(|| anyhow::anyhow!("data/hora final inválida"))?
                         .with_timezone(&Utc);

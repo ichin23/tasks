@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,32 +108,37 @@ fun WelcomeOnboardingScreen(
     val ext = LocalRoutineColors.current
     val scope = rememberCoroutineScope()
 
-    var step by remember { mutableIntStateOf(0) }
-    var serverUrl by remember { mutableStateOf(state.config.serverUrl) }
-    var authToken by remember { mutableStateOf(state.config.authToken) }
-    var showToken by remember { mutableStateOf(false) }
+    var step by rememberSaveable { mutableIntStateOf(0) }
+    var serverUrl by rememberSaveable { mutableStateOf(state.config.serverUrl) }
+    var authToken by rememberSaveable { mutableStateOf(state.config.authToken) }
+    var showToken by rememberSaveable { mutableStateOf(false) }
 
     var isProbing by remember { mutableStateOf(false) }
     var probeResult by remember { mutableStateOf<OnboardingProbeResult?>(null) }
-    var lastProbedKey by remember { mutableStateOf<String?>(null) }
-    var skippedServerSetup by remember { mutableStateOf(false) }
+    var lastProbedKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var skippedServerSetup by rememberSaveable { mutableStateOf(false) }
 
     var modules by remember { mutableStateOf(state.effectiveModules) }
-    var darkTheme by remember { mutableStateOf(state.config.darkTheme) }
-    var autoReschedule by remember { mutableStateOf(state.effectiveAutoReschedule) }
-    var hideSleepInWeek by remember { mutableStateOf(state.config.hideSleepInWeek) }
-    var userEditedPreferences by remember { mutableStateOf(false) }
+    var darkTheme by rememberSaveable { mutableStateOf(state.config.darkTheme) }
+    var autoReschedule by rememberSaveable { mutableStateOf(state.effectiveAutoReschedule) }
+    var hideSleepInWeek by rememberSaveable { mutableStateOf(state.config.hideSleepInWeek) }
+    var userEditedPreferences by rememberSaveable { mutableStateOf(false) }
 
     // Google Calendar draft preferences synced from server once connected
     val gcalStatus = state.googleCalendarStatus
-    var gcalDraftInitialized by remember { mutableStateOf(false) }
+    var gcalDraftInitialized by rememberSaveable { mutableStateOf(false) }
     var gcalSelectedPullIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var gcalPushMode by remember { mutableStateOf(GooglePushMode.SINGLE_CALENDAR) }
-    var gcalPushTasks by remember { mutableStateOf(true) }
-    var gcalPushCourses by remember { mutableStateOf(true) }
-    var gcalPushHabits by remember { mutableStateOf(true) }
-    var gcalPushFixed by remember { mutableStateOf(true) }
-    var gcalPushSleep by remember { mutableStateOf(false) }
+    var gcalPushModeName by rememberSaveable { mutableStateOf(GooglePushMode.SINGLE_CALENDAR.name) }
+    val gcalPushMode = if (gcalPushModeName == GooglePushMode.PER_PROJECT.name) {
+        GooglePushMode.PER_PROJECT
+    } else {
+        GooglePushMode.SINGLE_CALENDAR
+    }
+    var gcalPushTasks by rememberSaveable { mutableStateOf(true) }
+    var gcalPushCourses by rememberSaveable { mutableStateOf(true) }
+    var gcalPushHabits by rememberSaveable { mutableStateOf(true) }
+    var gcalPushFixed by rememberSaveable { mutableStateOf(true) }
+    var gcalPushSleep by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(step, googleOAuthReturnId) {
         if (step == 3 && !skippedServerSetup && serverUrl.isNotBlank() && authToken.isNotBlank()) {
@@ -147,7 +153,7 @@ fun WelcomeOnboardingScreen(
             gcalSelectedPullIds = enabledIds.ifEmpty {
                 pullable.filter { it.isPrimary }.map { it.calendarId }.toSet()
             }
-            gcalPushMode = gcalStatus.settings.pushMode
+            gcalPushModeName = gcalStatus.settings.pushMode.name
             gcalPushTasks = gcalStatus.settings.pushTasks
             gcalPushCourses = gcalStatus.settings.pushCourses
             gcalPushHabits = gcalStatus.settings.pushHabits
@@ -345,7 +351,7 @@ fun WelcomeOnboardingScreen(
                             gcalSelectedPullIds + cid
                         }
                     },
-                    onSelectPushMode = { gcalPushMode = it },
+                    onSelectPushMode = { gcalPushModeName = it.name },
                     onTogglePushTasks = { gcalPushTasks = it },
                     onTogglePushCourses = { gcalPushCourses = it },
                     onTogglePushHabits = { gcalPushHabits = it },

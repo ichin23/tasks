@@ -521,7 +521,7 @@ async fn patch_and_delete_block_propagate_to_google_and_enforce_standalone_and_r
     assert_eq!(api.state.lock().unwrap().patched_count, 0);
     assert_eq!(api.state.lock().unwrap().deleted_count, 0);
 
-    // 3. Writable Google block: PATCH propagates to Google
+    // 3. Writable Google block: PATCH persists pending update and propagates asynchronously to Google
     let (st_ok_patch, patch_val) = authed_json(
         &app,
         Method::PATCH,
@@ -531,9 +531,15 @@ async fn patch_and_delete_block_propagate_to_google_and_enforce_standalone_and_r
     .await;
     assert_eq!(st_ok_patch, StatusCode::OK);
     assert_eq!(patch_val["block"]["title"], "Reunião Remarcada");
+    for _ in 0..20 {
+        if api.state.lock().unwrap().patched_count == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     assert_eq!(api.state.lock().unwrap().patched_count, 1);
 
-    // 4. Writable Google block: DELETE propagates to Google
+    // 4. Writable Google block: DELETE tombstones and propagates asynchronously to Google
     let (st_ok_del, _) = authed_json(
         &app,
         Method::DELETE,
@@ -543,6 +549,12 @@ async fn patch_and_delete_block_propagate_to_google_and_enforce_standalone_and_r
     .await;
     assert_eq!(st_ok_del, StatusCode::OK);
     assert!(service.db.get_time_block(write_blk.id).await.unwrap().is_none());
+    for _ in 0..20 {
+        if api.state.lock().unwrap().deleted_count == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     assert_eq!(api.state.lock().unwrap().deleted_count, 1);
 }
 
@@ -693,4 +705,42 @@ async fn agent_update_fixed_event_tool_updates_google_block() {
         .unwrap();
     assert_eq!(val["fixed_event"]["title"], "Dentista (Remarcado)");
     assert_eq!(api.state.lock().unwrap().patched_count, 1);
+}
+
+#[tokio::test]
+async fn patch_block_rejects_equal_or_inverted_time_range() {
+    let (app, service, _, _) = setup(false).await;
+    let now = Utc::now();
+    let blk = TimeBlock {
+        id: Uuid::new_v4(),
+        kind: BlockKind::Personal,
+        ref_id: None,
+        course_id: None,
+        title: "Reunião".into(),
+        start_at: now + Duration::hours(2),
+        end_at: now + Duration::hours(3),
+        is_locked: true,
+        is_skipped: false,
+        absence_weight: 0,
+        status: BlockStatus::Planned,
+    };
+    service.db.insert_time_block(&blk).await.unwrap();
+
+    let (st_eq, _) = authed_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/blocks/{}", blk.id),
+        Some(json!({ "start_hhmm": "11:00", "end_hhmm": "11:00" })),
+    )
+    .await;
+    assert_eq!(st_eq, StatusCode::BAD_REQUEST);
+
+    let (st_inv, _) = authed_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/blocks/{}", blk.id),
+        Some(json!({ "start_hhmm": "14:00", "end_hhmm": "13:00" })),
+    )
+    .await;
+    assert_eq!(st_inv, StatusCode::BAD_REQUEST);
 }

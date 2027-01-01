@@ -669,6 +669,7 @@ impl Database {
             let link_id: String = r.get("link_id");
             let block_id: Option<String> = r.get("block_id");
             let start_at_str: Option<String> = r.get("start_at");
+            let mut should_delete_link = true;
             if let (Some(bid), Some(s_str)) = (block_id, start_at_str) {
                 if let Ok(start_at) = parse_dt(&s_str) {
                     if start_at >= from_utc {
@@ -677,13 +678,19 @@ impl Database {
                             .execute(&mut *tx)
                             .await?;
                         removed_blocks += del.rows_affected() as u32;
+                    } else {
+                        // Keep link for retained past block so re-enabling this calendar
+                        // within GOOGLE_SYNC_PAST_DAYS never creates duplicate past blocks.
+                        should_delete_link = false;
                     }
                 }
             }
-            sqlx::query("DELETE FROM google_event_links WHERE id = ?")
-                .bind(&link_id)
-                .execute(&mut *tx)
-                .await?;
+            if should_delete_link {
+                sqlx::query("DELETE FROM google_event_links WHERE id = ?")
+                    .bind(&link_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
         }
 
         sqlx::query("UPDATE google_calendars SET sync_token = NULL WHERE calendar_id = ?")
@@ -693,6 +700,51 @@ impl Database {
 
         tx.commit().await?;
         Ok(removed_blocks)
+    }
+
+    pub async fn disable_google_calendar_pull(&self, calendar_id: &str) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        sqlx::query(
+            "UPDATE google_calendars SET pull_enabled = 0, sync_token = NULL, updated_at = ? WHERE calendar_id = ?",
+        )
+        .bind(&now)
+        .bind(calendar_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Prunes cached calendars no longer returned by Google `calendarList.list` and
+    /// clears any dangling `default_push_calendar_id` or `google_project_calendar_maps` references.
+    pub async fn prune_missing_google_calendars(&self, valid_ids: &[String]) -> Result<()> {
+        let keep: HashSet<&str> = valid_ids.iter().map(String::as_str).collect();
+        let mut tx = self.pool.begin().await?;
+        let existing: Vec<String> = sqlx::query_scalar("SELECT calendar_id FROM google_calendars")
+            .fetch_all(&mut *tx)
+            .await?;
+
+        for cid in existing {
+            if !keep.contains(cid.as_str()) {
+                sqlx::query("DELETE FROM google_calendars WHERE calendar_id = ?")
+                    .bind(&cid)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query(
+                    "DELETE FROM google_project_calendar_maps WHERE google_calendar_id = ?",
+                )
+                .bind(&cid)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "UPDATE google_calendar_account SET default_push_calendar_id = NULL WHERE id = 1 AND default_push_calendar_id = ?",
+                )
+                .bind(&cid)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn is_block_from_read_only_google_calendar(&self, block_id: Uuid) -> Result<bool> {
@@ -956,9 +1008,10 @@ mod tests {
         assert!(db.get_time_block(future_b.id).await.unwrap().is_some());
 
         let links = db.list_google_event_links().await.unwrap();
-        assert_eq!(links.len(), 1);
-        assert_eq!(links[0].google_calendar_id, "cal_b");
-        assert!(!links[0].pending_remote_delete);
+        // Future cal_a link removed; retained past_a link and cal_b link remain intact without remote delete tombstones
+        assert_eq!(links.len(), 2);
+        assert!(links.iter().all(|l| !l.pending_remote_delete));
+        assert!(links.iter().all(|l| l.google_event_id != "ev-fut-a"));
 
         let cals = db.list_google_calendars().await.unwrap();
         let cal_a = cals.iter().find(|c| c.entry.calendar_id == "cal_a").unwrap();

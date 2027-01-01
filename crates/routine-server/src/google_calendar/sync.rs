@@ -30,6 +30,7 @@ pub struct GoogleCalendarSyncer {
     api: Arc<dyn GoogleCalendarApi>,
     sync_lock: Arc<Mutex<()>>,
     push_notify: Arc<Notify>,
+    full_sync_notify: Arc<Notify>,
 }
 
 impl GoogleCalendarSyncer {
@@ -40,6 +41,7 @@ impl GoogleCalendarSyncer {
             api,
             sync_lock: Arc::new(Mutex::new(())),
             push_notify,
+            full_sync_notify: Arc::new(Notify::new()),
         }
     }
 
@@ -160,6 +162,17 @@ impl GoogleCalendarSyncer {
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
 
+        // If reconnecting with a different Google account without explicit disconnect,
+        // clear old account calendars/maps/links so two accounts never mix.
+        if let Some(existing) = self.service.db.get_google_account().await? {
+            if !existing.account_email.eq_ignore_ascii_case(&email) {
+                self.service
+                    .db
+                    .clear_google_calendar_connection(false, Utc::now())
+                    .await?;
+            }
+        }
+
         let expires_at = Utc::now() + Duration::seconds(tokens.expires_in.max(60));
         let refresh = tokens.refresh_token.unwrap_or_default();
         self.service
@@ -205,6 +218,7 @@ impl GoogleCalendarSyncer {
             .list_calendars(&access_token)
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let valid_ids: Vec<String> = remote_cals.iter().map(|c| c.id.clone()).collect();
         let entries: Vec<GoogleCalendarEntry> = remote_cals
             .into_iter()
             .map(|c| GoogleCalendarEntry {
@@ -220,6 +234,10 @@ impl GoogleCalendarSyncer {
         self.service
             .db
             .upsert_google_calendars(&entries, false)
+            .await?;
+        self.service
+            .db
+            .prune_missing_google_calendars(&valid_ids)
             .await?;
         let status = self.status().await?;
         self.emit_status(&status);
@@ -368,6 +386,98 @@ impl GoogleCalendarSyncer {
 
     pub fn notify_background_push(&self) {
         self.push_notify.notify_one();
+    }
+
+    pub fn notify_background_sync(&self, include_pull: bool) {
+        if include_pull {
+            self.full_sync_notify.notify_one();
+        } else {
+            self.push_notify.notify_one();
+        }
+    }
+
+    /// Non-blocking HTTP hook: persists `pending_remote_update` synchronously in SQLite
+    /// and dispatches the remote Google PATCH on a background task so HTTP responses never stall.
+    pub async fn sync_block_updated_background(&self, block_id: Uuid) -> Result<()> {
+        let Some(link) = self.service.db.find_google_link_by_block_id(block_id).await? else {
+            self.notify_background_push();
+            return Ok(());
+        };
+        if link.origin == "google" {
+            self.service
+                .db
+                .mark_google_link_pending_update(block_id, Utc::now())
+                .await?;
+            let syncer = self.clone();
+            tokio::spawn(async move {
+                let _guard = syncer.sync_lock.lock().await;
+                let Some(acc) = syncer.service.db.get_google_account().await.ok().flatten() else {
+                    return;
+                };
+                if !acc.settings.enabled {
+                    return;
+                }
+                if let Ok(token) = syncer.ensure_access_token(&acc).await {
+                    if let Err(e) = syncer.drain_single_pending_update(&token, block_id).await {
+                        warn!("deferred google patch for block {block_id}: {e:?}");
+                        let _ = syncer
+                            .service
+                            .db
+                            .update_google_sync_state(None, Some(&e.to_string()))
+                            .await;
+                    }
+                }
+            });
+        } else {
+            self.notify_background_push();
+        }
+        Ok(())
+    }
+
+    /// Non-blocking HTTP hook: persists `pending_remote_delete = 1` synchronously BEFORE local delete
+    /// and dispatches the remote Google DELETE on a background task.
+    pub async fn sync_block_deleted_background(&self, block_id: Uuid) -> Result<()> {
+        let Some(link) = self
+            .service
+            .db
+            .mark_google_link_pending_delete(block_id)
+            .await?
+        else {
+            return Ok(());
+        };
+        let syncer = self.clone();
+        tokio::spawn(async move {
+            let _guard = syncer.sync_lock.lock().await;
+            let Some(acc) = syncer.service.db.get_google_account().await.ok().flatten() else {
+                return;
+            };
+            if !acc.settings.enabled {
+                return;
+            }
+            if let Ok(token) = syncer.ensure_access_token(&acc).await {
+                match syncer
+                    .api
+                    .delete_event(&token, &link.google_calendar_id, &link.google_event_id)
+                    .await
+                {
+                    Ok(()) | Err(GoogleApiError::NotFound404) | Err(GoogleApiError::Gone410) => {
+                        let _ = syncer.service.db.delete_google_event_link(link.id).await;
+                    }
+                    Err(e) => {
+                        warn!(
+                            "deferred google delete for event {}/{}: {e:?}",
+                            link.google_calendar_id, link.google_event_id
+                        );
+                        let _ = syncer
+                            .service
+                            .db
+                            .update_google_sync_state(None, Some(&e.to_string()))
+                            .await;
+                    }
+                }
+            }
+        });
+        Ok(())
     }
 
     /// Immediately attempts to propagate an edited block to Google Calendar.
@@ -562,6 +672,29 @@ impl GoogleCalendarSyncer {
                 }
             }
         });
+
+        let full_syncer = self.clone();
+        tokio::spawn(async move {
+            loop {
+                full_syncer.full_sync_notify.notified().await;
+                tokio::time::sleep(StdDuration::from_millis(600)).await;
+                let enabled = full_syncer
+                    .service
+                    .db
+                    .get_google_account()
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|a| a.settings.enabled)
+                    .unwrap_or(false);
+                if !enabled {
+                    continue;
+                }
+                if let Err(e) = full_syncer.sync_now().await {
+                    error!("background google calendar full sync failed: {e:?}");
+                }
+            }
+        });
     }
 
     // ---------------- Core Sync Pipeline (caller holds sync_lock) ----------------
@@ -747,22 +880,66 @@ impl GoogleCalendarSyncer {
         {
             Ok(remote) => {
                 if remote.status == "cancelled" {
-                    // Remote was deleted while offline; remove locally and clear link
+                    // Remote was deleted while offline; remove locally, reschedule, and notify
                     self.service.db.delete_time_block(block_id).await?;
                     self.service.db.delete_google_event_link(link.id).await?;
+                    let _ = self.service.maybe_auto_reschedule("google_sync", 14).await;
+                    self.service.emit(SseEvent::ScheduleUpdated {
+                        changeset_id: None,
+                        summary_pt: "Evento removido no Google Agenda foi sincronizado.".into(),
+                    });
                     return Ok(());
                 }
                 if let (Some(rem_upd), Some(loc_upd)) = (remote.updated, link.local_updated_at) {
                     if rem_upd > loc_upd {
-                        // Remote wins: clear pending flag so Phase 1 pull applies Google's newer version
+                        // Remote wins: immediately apply remote's newer version locally so callers
+                        // never stay diverged even when pull doesn't follow.
+                        let mut updated_blk = block.clone();
+                        if let Some(title) = remote
+                            .summary
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            updated_blk.title = title.to_string();
+                        }
+                        if let (Some(s), Some(e)) = (remote.start_dt, remote.end_dt)
+                            && e > s
+                        {
+                            updated_blk.start_at = s;
+                            updated_blk.end_at = e;
+                        }
+                        self.service.db.update_time_block(&updated_blk).await?;
+                        let now = Utc::now();
+                        link.google_etag = remote.etag;
+                        link.google_updated_at = Some(rem_upd);
+                        link.local_payload_hash = compute_google_origin_hash(
+                            &link.google_calendar_id,
+                            &updated_blk.title,
+                            updated_blk.start_at,
+                            updated_blk.end_at,
+                        );
                         link.pending_remote_update = false;
+                        link.last_synced_at = now;
                         self.service.db.upsert_google_event_link(&link).await?;
+                        let _ = self.service.maybe_auto_reschedule("google_sync", 14).await;
+                        self.service.emit(SseEvent::ScheduleUpdated {
+                            changeset_id: None,
+                            summary_pt: "Versão mais recente do Google Agenda aplicada.".into(),
+                        });
                         return Ok(());
                     }
                 }
             }
             Err(GoogleApiError::NotFound404) | Err(GoogleApiError::Gone410) => {
+                // Consistent with status == "cancelled": remove orphaned local block and link
+                self.service.db.delete_time_block(block_id).await?;
                 self.service.db.delete_google_event_link(link.id).await?;
+                let _ = self.service.maybe_auto_reschedule("google_sync", 14).await;
+                self.service.emit(SseEvent::ScheduleUpdated {
+                    changeset_id: None,
+                    summary_pt: "Evento ausente no Google Agenda foi removido localmente.".into(),
+                });
                 return Ok(());
             }
             Err(e) => return Err(anyhow::anyhow!("{e}")),
@@ -819,7 +996,7 @@ impl GoogleCalendarSyncer {
 
         for cal in &pulled_cals {
             let cal_id = &cal.entry.calendar_id;
-            let page = if let Some(ref st) = cal.sync_token {
+            let page_res = if let Some(ref st) = cal.sync_token {
                 match self
                     .api
                     .list_events(
@@ -833,7 +1010,7 @@ impl GoogleCalendarSyncer {
                     )
                     .await
                 {
-                    Ok(p) => p,
+                    Ok(p) => Ok(p),
                     Err(GoogleApiError::Gone410) => {
                         warn!("google sync_token expired (410) for {cal_id}; falling back to full window");
                         self.service
@@ -851,9 +1028,8 @@ impl GoogleCalendarSyncer {
                                 },
                             )
                             .await
-                            .map_err(|e| anyhow::anyhow!("{e}"))?
                     }
-                    Err(e) => return Err(anyhow::anyhow!("{e}")),
+                    Err(e) => Err(e),
                 }
             } else {
                 self.api
@@ -867,7 +1043,16 @@ impl GoogleCalendarSyncer {
                         },
                     )
                     .await
-                    .map_err(|e| anyhow::anyhow!("{e}"))?
+            };
+
+            let page = match page_res {
+                Ok(p) => p,
+                Err(GoogleApiError::NotFound404) => {
+                    warn!("google calendar {cal_id} returned 404 (deleted remotely); disabling pull");
+                    let _ = self.service.db.disable_google_calendar_pull(cal_id).await;
+                    continue;
+                }
+                Err(e) => return Err(anyhow::anyhow!("{e}")),
             };
 
             for ev in page.events {
@@ -1050,12 +1235,12 @@ impl GoogleCalendarSyncer {
             .filter(|l| l.origin == "linity" && !l.pending_remote_delete)
             .collect();
 
-        let mut blocks: Vec<TimeBlock> = self
-            .service
-            .db
-            .list_time_blocks()
-            .await?
-            .into_iter()
+        let all_time_blocks = self.service.db.list_time_blocks().await?;
+        let all_blocks_by_id: HashMap<Uuid, &TimeBlock> =
+            all_time_blocks.iter().map(|b| (b.id, b)).collect();
+
+        let mut blocks: Vec<TimeBlock> = all_time_blocks
+            .iter()
             .filter(|b| {
                 !b.is_skipped
                     && b.status != BlockStatus::Skipped
@@ -1064,6 +1249,7 @@ impl GoogleCalendarSyncer {
                     && !google_origin_blocks.contains(&b.id)
                     && acc.settings.should_push_kind(b.kind)
             })
+            .cloned()
             .collect();
         blocks.sort_by_key(|b| b.start_at);
 
@@ -1313,8 +1499,22 @@ impl GoogleCalendarSyncer {
             }
         }
 
-        // Remove stale linity-pushed events no longer present in eligible blocks
+        // Remove stale linity-pushed events inside the sync window that are no longer eligible.
+        // NEVER delete historical pushed events whose block ended before `window_start`.
         for stale in remaining_linity_links {
+            let is_historical = stale
+                .block_id
+                .and_then(|bid| all_blocks_by_id.get(&bid))
+                .map(|b| {
+                    b.end_at <= window_start
+                        && !b.is_skipped
+                        && b.status != BlockStatus::Skipped
+                        && acc.settings.should_push_kind(b.kind)
+                })
+                .unwrap_or(false);
+            if is_historical {
+                continue;
+            }
             match self
                 .api
                 .delete_event(
@@ -2237,5 +2437,231 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn historical_pushed_events_older_than_window_are_never_deleted() {
+        let (service, api, syncer) = setup_syncer().await;
+        let now = Utc::now();
+        let old_block = TimeBlock {
+            id: Uuid::new_v4(),
+            kind: BlockKind::Personal,
+            ref_id: None,
+            course_id: None,
+            title: "Evento Histórico".into(),
+            start_at: now - Duration::days(10),
+            end_at: now - Duration::days(10) + Duration::hours(1),
+            is_locked: true,
+            is_skipped: false,
+            absence_weight: 0,
+            status: BlockStatus::Completed,
+        };
+        service.db.insert_time_block(&old_block).await.unwrap();
+        let def_cal = syncer.ensure_default_push_calendar("acc-1", &mut None).await.unwrap();
+        let remote = api
+            .create_event(
+                "acc-1",
+                &def_cal,
+                &UpsertRemoteEventRequest {
+                    summary: old_block.title.clone(),
+                    start_at: old_block.start_at,
+                    end_at: old_block.end_at,
+                    color_id: Some("6".into()),
+                    linity_managed: true,
+                    linity_origin: Some("linity".into()),
+                    linity_block_id: Some(old_block.id),
+                },
+            )
+            .await
+            .unwrap();
+        service
+            .db
+            .upsert_google_event_link(&GoogleEventLinkRow {
+                id: Uuid::new_v4(),
+                block_id: Some(old_block.id),
+                origin: "linity".into(),
+                reconcile_key: Some(format!("fixed:{}", old_block.id)),
+                google_calendar_id: def_cal.clone(),
+                google_event_id: remote.id.clone(),
+                google_etag: remote.etag,
+                google_updated_at: remote.updated,
+                local_payload_hash: "hist".into(),
+                local_updated_at: None,
+                pending_remote_update: false,
+                pending_remote_delete: false,
+                last_synced_at: now - Duration::days(10),
+            })
+            .await
+            .unwrap();
+
+        let (summary, _) = syncer.sync_now().await.unwrap();
+        assert_eq!(summary.pushed_deleted, 0);
+        assert_eq!(api.state.lock().unwrap().deleted_events, 0);
+        assert!(
+            api.state
+                .lock()
+                .unwrap()
+                .events
+                .get(&def_cal)
+                .unwrap()
+                .iter()
+                .any(|e| e.id == remote.id)
+        );
+    }
+
+    #[tokio::test]
+    async fn lww_conflict_during_block_update_applies_remote_winner_and_404_removes_orphan() {
+        let (service, api, syncer) = setup_syncer().await;
+        let now = Utc::now();
+        api.state.lock().unwrap().events.insert(
+            "primary".into(),
+            vec![
+                RemoteEvent {
+                    id: "ev-lww".into(),
+                    status: "confirmed".into(),
+                    summary: Some("Antes".into()),
+                    start_dt: Some(now + Duration::hours(2)),
+                    end_dt: Some(now + Duration::hours(3)),
+                    is_all_day: false,
+                    etag: Some("e1".into()),
+                    updated: Some(now - Duration::minutes(10)),
+                    linity_managed: false,
+                    linity_origin: None,
+                    linity_block_id: None,
+                },
+                RemoteEvent {
+                    id: "ev-gone".into(),
+                    status: "confirmed".into(),
+                    summary: Some("Vai sumir".into()),
+                    start_dt: Some(now + Duration::hours(4)),
+                    end_dt: Some(now + Duration::hours(5)),
+                    is_all_day: false,
+                    etag: Some("e2".into()),
+                    updated: Some(now - Duration::minutes(10)),
+                    linity_managed: false,
+                    linity_origin: None,
+                    linity_block_id: None,
+                },
+            ],
+        );
+        syncer.sync_now().await.unwrap();
+        let blocks = service.db.list_time_blocks().await.unwrap();
+        let mut lww_blk = blocks.iter().find(|b| b.title == "Antes").unwrap().clone();
+        let mut gone_blk = blocks.iter().find(|b| b.title == "Vai sumir").unwrap().clone();
+
+        // Remote changes to newer timestamp BEFORE sync_block_updated runs (without full pull)
+        {
+            let mut s = api.state.lock().unwrap();
+            let ev = s.events.get_mut("primary").unwrap().iter_mut().find(|e| e.id == "ev-lww").unwrap();
+            ev.summary = Some("Vencedor Remoto".into());
+            ev.updated = Some(Utc::now() + Duration::minutes(5));
+            s.events.get_mut("primary").unwrap().retain(|e| e.id != "ev-gone");
+        }
+
+        lww_blk.title = "Edição Local Perdedora".into();
+        service.db.update_time_block(&lww_blk).await.unwrap();
+        syncer.sync_block_updated(lww_blk.id).await.unwrap();
+
+        // Even WITHOUT calling pull, local block must immediately reflect the winning remote version
+        let updated_local = service.db.get_time_block(lww_blk.id).await.unwrap().unwrap();
+        assert_eq!(updated_local.title, "Vencedor Remoto");
+
+        // Editing an event that returned 404 remotely must clean up the orphaned local block too
+        gone_blk.title = "Tentando editar".into();
+        service.db.update_time_block(&gone_blk).await.unwrap();
+        syncer.sync_block_updated(gone_blk.id).await.unwrap();
+        assert!(service.db.get_time_block(gone_blk.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn deselect_and_reselect_pull_calendar_does_not_duplicate_retained_past_blocks() {
+        let (service, api, syncer) = setup_syncer().await;
+        let now = Utc::now();
+        api.state.lock().unwrap().events.insert(
+            "cal_work".into(),
+            vec![RemoteEvent {
+                id: "ev-past-work".into(),
+                status: "confirmed".into(),
+                summary: Some("Reunião Passada".into()),
+                start_dt: Some(now - Duration::hours(4)),
+                end_dt: Some(now - Duration::hours(3)),
+                is_all_day: false,
+                etag: Some("ep1".into()),
+                updated: Some(now - Duration::hours(4)),
+                linity_managed: false,
+                linity_origin: None,
+                linity_block_id: None,
+            }],
+        );
+        syncer
+            .update_settings(UpdateGoogleCalendarSettingsRequest {
+                pull_calendar_ids: Some(vec!["primary".into(), "cal_work".into()]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        syncer.sync_now().await.unwrap();
+        assert_eq!(service.db.list_time_blocks().await.unwrap().len(), 1);
+
+        // Deselect cal_work -> past block retained
+        syncer
+            .update_settings(UpdateGoogleCalendarSettingsRequest {
+                pull_calendar_ids: Some(vec!["primary".into()]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(service.db.list_time_blocks().await.unwrap().len(), 1);
+
+        // Re-select cal_work -> full pull must NOT duplicate the retained past block
+        syncer
+            .update_settings(UpdateGoogleCalendarSettingsRequest {
+                pull_calendar_ids: Some(vec!["primary".into(), "cal_work".into()]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        syncer.sync_now().await.unwrap();
+        assert_eq!(service.db.list_time_blocks().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn reconnecting_different_google_account_clears_previous_account_state() {
+        let (service, api, syncer) = setup_syncer().await;
+        // Set default push calendar on account 1
+        let def_cal = syncer.ensure_default_push_calendar("acc-1", &mut None).await.unwrap();
+        assert!(!def_cal.is_empty());
+        assert_eq!(service.db.list_google_calendars().await.unwrap().len(), 3);
+
+        // Switch mock to a different Google account email and calendar set
+        {
+            let mut s = api.state.lock().unwrap();
+            s.email = "outra@example.com".into();
+            s.calendars = vec![RemoteCalendar {
+                id: "primary-b".into(),
+                summary: "Principal B".into(),
+                background_color: None,
+                primary: true,
+                access_role: "owner".into(),
+            }];
+        }
+        let (_, state2) = syncer.create_auth_url_with_state().await.unwrap();
+        let status2 = syncer.complete_oauth_callback("code-2", &state2).await.unwrap();
+        assert_eq!(status2.account_email.as_deref(), Some("outra@example.com"));
+        assert!(status2.settings.default_push_calendar_id.is_none());
+        assert_eq!(status2.calendars.len(), 1);
+        assert_eq!(status2.calendars[0].calendar_id, "primary-b");
+    }
+
+    #[tokio::test]
+    async fn refresh_calendars_prunes_deleted_google_calendars() {
+        let (_service, api, syncer) = setup_syncer().await;
+        assert_eq!(syncer.status().await.unwrap().calendars.len(), 2);
+
+        // Remove cal_work remotely
+        api.state.lock().unwrap().calendars.retain(|c| c.id != "cal_work");
+        let status = syncer.refresh_calendars().await.unwrap();
+        assert_eq!(status.calendars.len(), 1);
+        assert_eq!(status.calendars[0].calendar_id, "primary");
     }
 }

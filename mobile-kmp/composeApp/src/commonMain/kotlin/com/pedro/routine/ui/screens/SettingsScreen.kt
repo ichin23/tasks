@@ -699,7 +699,14 @@ private fun GoogleCalendarSettingsCard(
             )
 
             if (s.pullEnabled && pullable.isNotEmpty()) {
-                val activePullIds = pullable.filter { it.pullEnabled }.map { it.calendarId }.toSet()
+                var optimisticPullIds by remember(status.calendars) {
+                    mutableStateOf(pullable.filter { it.pullEnabled }.map { it.calendarId }.toSet())
+                }
+                fun togglePullCalendar(calendarId: String, want: Boolean) {
+                    val next = if (want) optimisticPullIds + calendarId else optimisticPullIds - calendarId
+                    optimisticPullIds = next
+                    onUpdateSettings(UpdateGoogleCalendarSettingsRequest(pullCalendarIds = next.toList()))
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "Calendários puxados",
@@ -707,21 +714,12 @@ private fun GoogleCalendarSettingsCard(
                         color = cs.onSurfaceVariant,
                     )
                     pullable.forEach { cal ->
-                        val checked = cal.calendarId in activePullIds
+                        val checked = cal.calendarId in optimisticPullIds
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    val next = if (checked) {
-                                        activePullIds - cal.calendarId
-                                    } else {
-                                        activePullIds + cal.calendarId
-                                    }
-                                    onUpdateSettings(
-                                        UpdateGoogleCalendarSettingsRequest(pullCalendarIds = next.toList()),
-                                    )
-                                }
+                                .clickable { togglePullCalendar(cal.calendarId, !checked) }
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -752,16 +750,7 @@ private fun GoogleCalendarSettingsCard(
                             }
                             Switch(
                                 checked = checked,
-                                onCheckedChange = { want ->
-                                    val next = if (want) {
-                                        activePullIds + cal.calendarId
-                                    } else {
-                                        activePullIds - cal.calendarId
-                                    }
-                                    onUpdateSettings(
-                                        UpdateGoogleCalendarSettingsRequest(pullCalendarIds = next.toList()),
-                                    )
-                                },
+                                onCheckedChange = { want -> togglePullCalendar(cal.calendarId, want) },
                             )
                         }
                     }

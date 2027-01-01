@@ -567,14 +567,14 @@ async fn patch_block_route(
                 .ok_or_else(|| ApiError::BadRequest("end_hhmm inválido".into()))?,
             None => parse_hhmm(&cur_end.format("%H:%M").to_string()).unwrap_or(0),
         };
+        if end_min <= start_min {
+            return Err(ApiError::BadRequest(
+                "Horário final deve ser depois do horário inicial.".into(),
+            ));
+        }
         let start_time =
             NaiveTime::from_hms_opt((start_min / 60) as u32, (start_min % 60) as u32, 0)
                 .ok_or_else(|| ApiError::BadRequest("horário inicial inválido".into()))?;
-        let end_date = if end_min > start_min {
-            date
-        } else {
-            date + ChronoDuration::days(1)
-        };
         let end_time =
             NaiveTime::from_hms_opt(((end_min % 1440) / 60) as u32, (end_min % 60) as u32, 0)
                 .ok_or_else(|| ApiError::BadRequest("horário final inválido".into()))?;
@@ -584,14 +584,14 @@ async fn patch_block_route(
             .ok_or_else(|| ApiError::BadRequest("data/hora inicial inválida".into()))?
             .with_timezone(&Utc);
         block.end_at = offset
-            .from_local_datetime(&end_date.and_time(end_time))
+            .from_local_datetime(&date.and_time(end_time))
             .single()
             .ok_or_else(|| ApiError::BadRequest("data/hora final inválida".into()))?
             .with_timezone(&Utc);
     }
 
     state.service.db.update_time_block(&block).await?;
-    let _ = state.google_sync.sync_block_updated(block.id).await;
+    let _ = state.google_sync.sync_block_updated_background(block.id).await;
     let (changeset_id, summary_pt, auto_rescheduled) =
         match state.service.maybe_auto_reschedule("manual", 14).await? {
             Some((cs, _, out)) => (Some(cs.id), out.summary_pt, true),
@@ -623,7 +623,7 @@ async fn delete_block_route(
             "Este evento pertence a um calendário somente leitura no Google Agenda.".into(),
         ));
     }
-    let _ = state.google_sync.sync_block_deleted(id).await;
+    let _ = state.google_sync.sync_block_deleted_background(id).await;
     let deleted = state.service.db.delete_time_block(id).await?;
     let (changeset_id, summary_pt, auto_rescheduled) =
         match state.service.maybe_auto_reschedule("manual", 14).await? {

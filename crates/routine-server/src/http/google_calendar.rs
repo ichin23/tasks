@@ -41,12 +41,15 @@ async fn patch_google_settings(
     State(state): State<AppState>,
     Json(req): Json<UpdateGoogleCalendarSettingsRequest>,
 ) -> Result<Json<Value>, ApiError> {
+    let needs_pull = req.pull_calendar_ids.is_some()
+        || req.pull_enabled == Some(true)
+        || req.enabled == Some(true);
     let status = state
         .google_sync
         .update_settings(req)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    state.google_sync.notify_background_push();
+    state.google_sync.notify_background_sync(needs_pull);
     Ok(Json(serde_json::to_value(status)?))
 }
 
