@@ -3,6 +3,7 @@ pub mod config;
 pub mod daemon;
 pub mod db;
 pub mod http;
+pub mod hydration;
 pub mod llm;
 pub mod mcp;
 pub mod media;

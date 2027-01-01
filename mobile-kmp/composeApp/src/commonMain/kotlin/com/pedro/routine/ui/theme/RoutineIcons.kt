@@ -880,4 +880,27 @@ object RoutineIcons {
             lineTo(16.5f, 10.5f)
         }
     }
+
+    val WaterDrop: ImageVector = icon("WaterDrop") {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(12f, 3.2f)
+            curveTo(12f, 3.2f, 6f, 10.4f, 6f, 14.5f)
+            arcToRelative(6f, 6f, 0f, false, false, 12f, 0f)
+            curveTo(18f, 10.4f, 12f, 3.2f, 12f, 3.2f)
+            close()
+        }
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.6f,
+            strokeLineCap = StrokeCap.Round,
+        ) {
+            moveTo(9.4f, 14.8f)
+            arcToRelative(2.7f, 2.7f, 0f, false, false, 2.2f, 2.6f)
+        }
+    }
 }
